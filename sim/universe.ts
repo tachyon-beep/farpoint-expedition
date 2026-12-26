@@ -284,7 +284,7 @@ export function maintenance(run: Run, repair: boolean, advance: ((dt: number) =>
   balance(run)
 }
 
-function provisions(s: Manifest, f: Flight, dt: number, station?: Stored) {
+export function provisions(s: Manifest, f: Flight, dt: number, station?: Stored) {
   if (station && f.plant) lifeSupport(station,dt)
   if (!s.crew.length || f.status === 'destroyed' || f.status === 'pad') return
   const used = Math.min(s.supplies, dt*s.crew.length/day)
@@ -294,11 +294,16 @@ function provisions(s: Manifest, f: Flight, dt: number, station?: Stored) {
   s.starvation += Math.max(0,dt - used*day/s.crew.length)
   if (s.starvation < day) return
   event(f, `Life support exhausted · lost ${s.crew.join(', ')}`)
+  loseCrew(s)
+}
+
+export function loseCrew(s: Manifest) {
   s.lost.push(...s.crew); s.crew.length = 0
 }
+
 export function lose(u: Program, s: Manifest, f: Flight) {
   if (f.status !== 'destroyed' || u.losses.includes(s.id)) return
-  s.lost.push(...s.crew); s.crew.length = 0
+  loseCrew(s)
   u.losses.push(s.id)
   if (u.target === s.id) u.target = null
 }

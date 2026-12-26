@@ -6,6 +6,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, ListResourcesRequestSche
 import { z } from 'zod'
 import { Ledger } from './ledger.ts'
 import { ControlStore } from './ops/store.ts'
+import { bindCampaign } from './ops/endurance/protocol.ts'
 import { manual, operationTools } from './ops/protocol.ts'
 import { Rejection } from './ops/model.ts'
 import { designSchema, flySchema, forkSchema, idSchema, newSchema, revisionSchema } from './sim/commands.ts'
@@ -49,8 +50,11 @@ Use signed burn (finite, vacuum, predicted midpoint prograde/radial/normal m/s, 
 
 const trialId = process.env.FARPOINT_TRIAL
 const assignment = process.env.FARPOINT_OPERATION
-if (assignment !== undefined && trialId !== undefined) throw new Error('Select one assignment type only')
+const campaign = process.env.FARPOINT_CAMPAIGN
+if ([assignment,trialId,campaign].filter(x=>x!==undefined).length>1) throw new Error('Select one assignment type only')
+if (campaign===undefined && process.env.FARPOINT_GRANT!==undefined) throw new Error('A campaign grant requires a campaign')
 const db = new Ledger()
+const endurance = campaign===undefined ? undefined : bindCampaign(db,campaign,process.env)
 const blind = !!trialId && !!db.trial(trialId) && !!db.get(trialId).radio
 function packet(r: Run) {
   const { id, revision, score, outcome, mission } = view(r)
@@ -62,7 +66,8 @@ if (trialId !== undefined && !db.trial(trialId)) throw new Error('FARPOINT_TRIAL
 const trialRules = trialId ? `Assigned flight: ${trialId}. Begin with observe. No automated guidance, transfer solver, new flights or forks. See evaluate for the team's remaining fly attempts and previews. Each preview uses one of each.` : ''
 const server = new Server({ name: 'farpoint', version: '1.0.0' }, {
   capabilities: { tools: {}, resources: {} },
-  instructions: assignment ? `Your operation id is ${assignment}. Begin with mission_status. Read farpoint://handbook. Use only your assigned tools.` :
+  instructions: endurance ? 'Begin with agency_briefing {} and farpoint://handbook. One Endurance assignment, SI, explicit time. Confirm remote execution by receipt.' :
+    assignment ? `Your operation id is ${assignment}. Begin with mission_status. Read farpoint://handbook. Use only your assigned tools.` :
     `${trialRules} Read farpoint://handbook or mission_catalog for operations. Use SI, fly explicit time and verify goals with evaluate. Flights are persistent across processes.${trialId?'':' For Mission Operations, use operation_catalog and start_operation.'}`,
 })
 
@@ -94,6 +99,8 @@ function register<S extends z.ZodObject>(name: string, description: string, sche
   })
 }
 
+if (endurance) endurance.register(register)
+else {
 register('mission_catalog', 'Available missions, operating manual, vehicle parts or celestial system. Consult before designing or piloting.',
   z.strictObject({ section: z.enum(['missions', 'manual', 'operations', 'parts', 'system', 'program','instruments']).optional() }), ({ section }) => {
     if (blind) {
@@ -191,16 +198,21 @@ if (trialId) {
   if (assignment !== undefined) registry.clear()
   operationTools(register,new ControlStore(db),actor,assignment,process.env.FARPOINT_ROLE)
 }
+}
 
 server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: [
   { uri: 'farpoint://handbook', name: 'Flight procedures', mimeType: 'text/plain' },
 ] }))
 server.setRequestHandler(ReadResourceRequestSchema, ({ params }) => {
   if (params.uri !== 'farpoint://handbook') throw new McpError(ErrorCode.InvalidParams, 'Unknown resource')
-  return { contents: [{ uri: params.uri, mimeType: 'text/plain', text: assignment ? manual :
-    (blind ? [trialRules,handbook,radioManual] : [trialRules,handbook,operations,programManual,radioManual]).join('\n') }] }
+  endurance?.check()
+  return { contents: [{ uri: params.uri, mimeType: 'text/plain', text: endurance?.manual ?? (assignment ? manual :
+    (blind ? [trialRules,handbook,radioManual] : [trialRules,handbook,operations,programManual,radioManual]).join('\n')) }] }
 })
-server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: Array.from(registry.values(), entry => entry.tool) }))
+server.setRequestHandler(ListToolsRequestSchema, () => {
+  endurance?.check()
+  return { tools: Array.from(registry.values(), entry => entry.tool) }
+})
 server.setRequestHandler(CallToolRequestSchema, ({ params }, extra) => {
   const entry = registry.get(params.name)
   if (!entry) throw new McpError(ErrorCode.InvalidParams, 'Unknown tool')
@@ -208,15 +220,15 @@ server.setRequestHandler(CallToolRequestSchema, ({ params }, extra) => {
   const args = params.arguments ?? {}
   const begin = performance.now()
   let text: string, error: string | undefined
-  let id = assignment ?? trialId ?? (typeof args.id === 'string' ? args.id : undefined)
+  let id = campaign ?? assignment ?? trialId ?? (typeof args.id === 'string' ? args.id : undefined)
   try {
     if (trialId && params.name !== 'mission_catalog' && args.id !== trialId) throw new Error(trialRules)
     const result = entry.invoke(args)
-    if ('id' in result && typeof result.id === 'string') id = result.id
-    text = JSON.stringify(result, (_, value) => typeof value === 'number' ? Number(value.toPrecision(12)) : value)
+    if (!endurance && 'id' in result && typeof result.id === 'string') id = result.id
+    text = endurance ? JSON.stringify(result) : JSON.stringify(result, (_, value) => typeof value === 'number' ? Number(value.toPrecision(12)) : value)
   } catch (err) {
     error = (err as Error).message
-    text = JSON.stringify({ error,code:err instanceof Rejection ? err.code : assignment ? 'INVALID_REQUEST' : undefined })
+    text = JSON.stringify({ error,code:err instanceof Rejection ? err.code : assignment || endurance ? 'INVALID_REQUEST' : undefined })
   }
   const tool = params.name === 'fly' && args.preview === true ? 'preview' : params.name
   db.record(actor, tool, { ...args, id, revision: typeof args.revision === 'number' ? args.revision : undefined }, performance.now() - begin, Buffer.byteLength(text), error)

@@ -1,5 +1,7 @@
 # Farpoint: Mission Operations
 
+For the multi-year agency simulator, role-bound campaign MCP, study runner and read-only Operations Center, see [Farpoint Endurance](ENDURANCE.md). Its campaigns use a separate assignment and storage namespace; the missions here remain available.
+
 **Statement of intent**
 
 > An autonomous agent, or coordinated team of agents, should be able to design, launch, operate, diagnose, repair and complete a complex space expedition in an unfamiliar, partially observable physical environment, without privileged simulator access or human intervention.

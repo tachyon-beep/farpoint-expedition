@@ -19,6 +19,13 @@ function freeFall(f: Flight) {
   return f.status === 'flying' && norm(f.r) - b.radius >= b.atmosphere && !(f.controls.throttle && f.stages[0]?.fuel && (!f.rig || engineFactor(f)))
 }
 
+// Move one physical domain only. The caller owns the calendar, patching,
+// service clocks and any early return at contact.
+export function advanceDomain(f: Flight, seconds: number, target?: Vec) {
+  if (freeFall(f)) drift(f, seconds, target)
+  else step(f, seconds, target)
+}
+
 // Bound a coast to the next monotonic leg, then localize altitude crossings to a microsecond.
 function limitForEvent(f: Flight, command: Advance, dt: number) {
   const { until, value } = command
@@ -94,8 +101,7 @@ export class Clock {
     const status = f.status
     if (x?.deadline && before < x.deadline) seconds = Math.min(seconds, x.deadline - before)
     if (x?.power.outage) target = f.axis
-    if (freeFall(f)) drift(f, seconds, target)
-    else step(f, seconds, target)
+    advanceDomain(f, seconds, target)
     if (x) {
       tickPower(this.run, f.t - before)
       if (x.fleet.probes.length) tickFleet(this.run)

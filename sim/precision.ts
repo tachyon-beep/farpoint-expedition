@@ -44,12 +44,20 @@ const J2: Record<string, number> = {
 interface Frame { r: Vec; a: Vec }
 let lastEpoch = NaN
 let frames: Record<string, Frame>
+// A fleet traverses the same integration epochs one vehicle at a time. Reuse
+// the immutable field, never a trajectory or a rounded/interpolated force.
+const recentOrigins = new Map<number, Record<string, Frame>>()
 
 // Heliocentric positions and inertial accelerations of the rail origins.
 // Subtract the latter, not a constant parent acceleration: it includes
 // the indirect terms and is the same physical field on either side of an SOI.
 function origins(t: number): Record<string, Frame> {
   if (lastEpoch === t) return frames
+  const previous = recentOrigins.get(t)
+  if (previous) {
+    lastEpoch = t
+    return frames = previous
+  }
   const rails = railSystem(t), map: Record<string, Frame> = {}
   let reflex: Vec = [0,0,0]
   for (const b of system) {
@@ -64,6 +72,8 @@ function origins(t: number): Record<string, Frame> {
     const origin = map[b.id]
     map[b.id] = { r: origin.r, a: add(origin.a, reflex) }
   }
+  if (recentOrigins.size >= 256) recentOrigins.clear()
+  recentOrigins.set(t, map)
   lastEpoch = t
   return frames = map
 }
