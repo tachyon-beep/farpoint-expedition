@@ -1,3 +1,4 @@
+import type { Environment, FrontierAction, FrontierView, Site, StopEvent } from './frontier.ts'
 // All vectors are body-centred inertial, +Z north. SI units; angles in degrees.
 export type Vec = [number, number, number]
 export interface State { r: Vec; v: Vec }
@@ -19,6 +20,7 @@ export interface Stage extends StageSpec { fuel: number; capacity: number; dry: 
 export type Mode = 'pitch' | 'prograde' | 'retrograde' | 'normal' | 'antinormal' | 'radial' | 'inward' | 'surfaceRetrograde' | 'hold'
 export interface Controls { throttle: number; mode: Mode; pitch: number; heading: number }
 export interface Flight extends State {
+  env?: Environment
   t: number; body: string; design: Design; stages: Stage[]; controls: Controls; axis: Vec
   status: 'pad' | 'flying' | 'landed' | 'destroyed'; chute: 'packed' | 'armed' | 'open' | 'cut'
   heat: number; ablator: number; peakQ: number; peakG: number; peakHeat: number
@@ -32,8 +34,11 @@ export interface Telemetry {
   orbit: Orbit
 }
 export type Action =
+  | FrontierAction
   | { op: 'control'; throttle?: number; mode?: Mode; pitch?: number; heading?: number }
-  | { op: 'advance'; seconds: number; until?: 'apoapsis' | 'periapsis' | 'soi' | 'empty' | 'altitudeAbove' | 'altitudeBelow' | 'apoapsisAbove' | 'touchdown'; value?: number }
+  | { op: 'advance'; seconds: number; until?: 'apoapsis' | 'periapsis' | 'soi' | 'empty' | 'altitudeAbove' | 'altitudeBelow' | 'apoapsisAbove' | 'touchdown' | StopEvent; value?: number; stopOnTimeout?: boolean }
+  | { op: 'at'; time: number }
+  | { op: 'guard'; metric: 'fuel' | 'deltaV' | 'charge' | 'heat' | 'q' | 'altitude' | 'vertical' | 'distance' | 'time' | 'periapsis' | 'apoapsis' | 'surfaceSpeed' | 'link' | 'sunlight'; min?: number; max?: number }
   | { op: 'stage' | 'chute' | 'cut' | 'dock' | 'undock' | 'sample' | 'transmit' }
   | { op: 'burn'; prograde: number; radial?: number; normal?: number; delay?: number; throttle?: number }
   | { op: 'ascent'; altitude: number; heading?: number }
@@ -43,11 +48,12 @@ export interface Goal { text: string; achieved: boolean }
 export interface Mission { id: string; name: string; brief: string; goals: Goal[] }
 export interface Station extends State { name: string; distance: number; relativeSpeed: number }
 export interface View {
+  frontier?: FrontierView
   id: string; revision: number; flight: Flight; telemetry: Telemetry; mission: Mission; score: number
   outcome: 'active' | 'success' | 'failed'; station: Station | null; docked: boolean; samples: string[]
   calls: number; assists: boolean
 }
-export interface Scenario { id: string; name: string; brief: string; design: string; start: string }
+export interface Scenario { id: string; name: string; brief: string; design: string; start: string; frontier?: boolean; deadline?: number; budget?: number; site?: Site }
 export interface Catalog {
   scenarios: Scenario[]; bodies: Record<string, Body>; designs: Record<string, Design>
   engines: Record<string, { name: string; mass: number; thrust: number; isp: number; seaIsp: number }>

@@ -12,12 +12,19 @@ type Stop = Extract<Action, { op: 'advance' }>['until']
 const stopConditions = {
   '': 'Duration only', apoapsis: 'Apoapsis', periapsis: 'Periapsis', soi: 'Gravity change (SOI)', empty: 'Empty stage',
   altitudeAbove: 'Altitude above', altitudeBelow: 'Altitude below', apoapsisAbove: 'Apoapsis above', touchdown: 'Touchdown',
+  qAbove: 'Pressure above', qBelow: 'Pressure below', heatAbove: 'Heat above', sunlight: 'In sunlight', eclipse: 'In eclipse',
+}
+const frontierStops = {
+  lowPower: 'Charge ≤20%', charged: 'Fully charged', link: 'Radio linked', blackout: 'No radio link', relay: 'Relay path', radarBelow: 'Radar altitude below',
 }
 
 export function resetPlan(v: View) {
   const maneuver = select('maneuver')
   maneuver.querySelector('optgroup')!.disabled = !v.assists
-  maneuver.value = v.flight.status === 'pad' ? v.assists ? 'ascent' : 'advance' : v.mission.id === 'descent' && v.assists ? 'land' : 'burn'
+  if (v.flight.status === 'pad') maneuver.value = v.assists ? 'ascent' : 'advance'
+  else if (v.station && !v.docked) maneuver.value = 'rendezvous'
+  else if (v.assists && ['descent','highlands'].includes(v.mission.id)) maneuver.value = 'land'
+  else maneuver.value = v.frontier ? 'advance' : 'burn'
   planFields(v)
 }
 
@@ -37,6 +44,17 @@ export function planFields(v: View) {
       text('plan-help', 'Vacuum flight only. Positive components point along the orbit, outward and along the orbital normal. Negative values reverse direction. Allow time for engine alignment.')
       break
     }
+    case 'rendezvous':
+      fields.innerHTML = field('intercept', 'Time to intercept (s)', 60, 20, 350)
+      text('plan-help', v.station ? `Approach ${v.station.name} and match velocity with finite burns. Start in vacuum within 10 km. Capture separately.` : 'Select an active probe in Ops or fly a mission with Waystation.')
+      break
+    case 'program':
+      fields.innerHTML = `<label>Actions · JSON array<textarea id="program" rows="9" maxlength="48000" required spellcheck="false">[
+  {"op":"advance","seconds":60},
+  {"op":"guard","metric":"heat","max":0.8}
+]</textarea></label>`
+      text('plan-help', 'Paste up to 32 MCP flight actions. Guards stop the sequence and cut throttle. Use at for absolute mission seconds.')
+      break
     case 'transfer': {
       const here = bodies[v.flight.body]
       const targets = Object.values(bodies).filter(b => b.id !== here.id && (b.parent === here.id ||
@@ -56,18 +74,24 @@ export function planFields(v: View) {
       break
     }
     case 'advance': {
-      fields.innerHTML = choice('until', 'Stop at', stopConditions) + field('threshold', 'Threshold (km)', 100, 0, 1e11) + field('seconds', 'Maximum duration (s)', 60, .001, 5e7)
+      const stops = { ...stopConditions, ...(v.frontier && frontierStops), ...(v.frontier?.site && { overSite: 'Over mission site' }), ...(v.station && { nearTarget: 'Target within range' }) }
+      fields.innerHTML = choice('until', 'Stop at', stops) + field('threshold', 'Threshold (km)', 100, 0, 1e11) + field('seconds', 'Maximum duration (s)', 60, .001, 5e7)
       select('until').onchange = () => {
-        const threshold = /Above|Below/.test(select('until').value)
-        input('threshold').parentElement!.hidden = !threshold
-        input('threshold').disabled = !threshold
+        const key = select('until').value, node = input('threshold')
+        const threshold = /Above|Below|nearTarget/.test(key)
+        node.parentElement!.hidden = node.disabled = !threshold
+        const [unit, value, scale] = key === 'heatAbove' ? ['%', 80, .01] : key.startsWith('q') ? ['kPa', 30, 1000]
+          : key === 'nearTarget' || key === 'radarBelow' ? ['m', 10, 1] : ['km', 100, 1000]
+        node.parentElement!.firstChild!.textContent = `Threshold (${unit})`
+        node.value = String(value)
+        node.dataset.scale = String(scale)
       }
       select('until').dispatchEvent(new Event('change'))
       text('plan-help', 'Advance with the current throttle and steering. Stops at the selected event or the time limit, whichever comes first. Cut throttle first to coast.')
       break
     }
     case 'ascent':
-      fields.innerHTML = field('target', 'Target orbit altitude (km)', v.flight.body === 'haven' ? 120 : 35, v.flight.body === 'haven' ? 100 : 10, 400) + field('azimuth', 'Launch heading (°)', v.mission.id === 'polar' ? 0 : 90, 0, 360)
+      fields.innerHTML = field('target', 'Target orbit altitude (km)', v.flight.body === 'haven' ? 120 : 35, v.flight.body === 'haven' ? 100 : 10, 400) + field('azimuth', 'Launch heading (°)', ['polar','procurement'].includes(v.mission.id) ? 357 : 90, 0, 360)
       text('plan-help', 'Guidance handles liftoff, steering, staging and circularization in one command. Fly east (90°) for an equatorial orbit or north (0°) for a polar orbit.')
       break
     case 'circularize':
@@ -117,7 +141,7 @@ export function planAction(): Action {
     case 'burn': return { op: 'burn', prograde: num('prograde'), radial: num('radial'), normal: num('normal'), throttle: num('burn-power') / 100, delay: num('delay') }
     case 'advance': {
       const until = select('until').value as Stop | ''
-      const value = input('threshold').disabled ? undefined : num('threshold') * 1000
+      const value = input('threshold').disabled ? undefined : num('threshold') * Number(input('threshold').dataset.scale)
       return { op: 'advance', seconds: num('seconds'), until: until || undefined, value }
     }
     case 'ascent': return { op: 'ascent', altitude: num('target') * 1000, heading: num('azimuth') }
@@ -137,8 +161,13 @@ export function forecast(v: View, prediction: View, catalog: Catalog) {
   if (f.status === 'flying') rows.push(['Apoapsis', distance(t.orbit.apoapsis)], ['Periapsis', distance(t.orbit.periapsis)], ['Inclination', `${t.orbit.inclination.toFixed(2)}°`])
   if (prediction.station) rows.push(['Target range', distance(prediction.station.distance)], ['Relative speed', speed(prediction.station.relativeSpeed)])
   rows.push(['Δv used', speed(f.expended - v.flight.expended)], ['Δv remaining', speed(t.deltaV)], ['Score', `${v.score} → ${prediction.score}`])
-  const last = f.events.at(-1)
-  el('forecast').innerHTML = `<h2 class="${f.status === 'destroyed' ? 'warning' : ''}">${f.status === 'destroyed' ? 'Vehicle loss predicted' : 'Predicted result'}</h2>${list(rows)}
+  const x = prediction.frontier
+  if (x) {
+    rows.push(['Radar height', distance(x.weather.radar)], ['Charge', `${x.power.charge.toFixed(1)} Wh`], ['Radio', x.power.link ?? 'No link'])
+    if (x.site) rows.push(['Ground range', distance(x.site.distance)])
+  }
+  const last = f.events.at(-1), failed = prediction.outcome === 'failed'
+  el('forecast').innerHTML = `<h2 class="${failed ? 'warning' : ''}">${failed ? 'Mission failure predicted' : 'Predicted result'}</h2>${list(rows)}
     ${last && last.t >= v.flight.t && last.text !== v.flight.events.at(-1)?.text ? `<p>${escape(last.text)}</p>` : ''}
     <p>Showing the predicted end state. Execute to apply this maneuver to your run.</p>`
 }

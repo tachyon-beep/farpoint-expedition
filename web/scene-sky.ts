@@ -269,7 +269,7 @@ function groundRelief() {
 
 let scratch: {ctx:Paint; image:ImageData} | undefined
 function planet(ctx:Paint,w:number,h:number,camera:PerspectiveCamera,focal:number,body:Body,view:View) {
-  const altitude=Math.max(3,view.telemetry.altitude), distance=1+altitude/body.radius, tangent=distance*distance-1
+  const altitude=Math.max(3,view.frontier?.weather.radar ?? view.telemetry.altitude), distance=1+altitude/body.radius, tangent=distance*distance-1
   const m=camera.matrixWorld.elements, invF=1/focal
   const lat=view.telemetry.lat*DEG, lon=view.telemetry.lon*DEG
   const cp=Math.cos(lat), sp=Math.sin(lat), air=body.atmosphere/body.radius
@@ -330,7 +330,7 @@ function planet(ctx:Paint,w:number,h:number,camera:PerspectiveCamera,focal:numbe
   ctx.drawImage(scratch.ctx.canvas,0,0,w,h)
 }
 export function background(ctx:Paint,w:number,h:number,camera:PerspectiveCamera,view:View,body:Body,yaw:number,elevation:number,atRange:boolean) {
-  const altitude=Math.max(0,view.telemetry.altitude), focal=h/2/Math.tan(camera.fov*DEG/2)
+  const altitude=Math.max(0,view.frontier?.weather.radar ?? view.telemetry.altitude), focal=h/2/Math.tan(camera.fov*DEG/2)
   const dip=Math.acos(body.radius/(body.radius+altitude))
   const horizon=h/2-focal*Math.tan(elevation-dip)
   const beach=atRange ? clamp(1-(altitude-75)/1250,0,1) : 0

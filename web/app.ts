@@ -1,5 +1,7 @@
 import type { Action, Catalog, Mode, View } from '../sim/types.ts'
 import { createScene } from './scene.ts'
+import { createAtlas } from './atlas.ts'
+import { createOperations } from './ui-operations.ts'
 import { button, clock, controls, dialog, distance, el, escape, guidance, input, instruments, integer, list, mission, pilot, select, speed, systems, text, throttle } from './ui-instruments.ts'
 import { forecast, planAction, planFields, resetPlan, suggestTransfer, updateBudget } from './ui-planner.ts'
 import { workshop } from './ui-workshop.ts'
@@ -35,9 +37,12 @@ async function api<T>(path: string, payload?: object): Promise<T> {
 const runKey = 'farpoint.run'
 let catalog: Catalog
 const scene = createScene(el('scene'))
+const atlas = createAtlas(el('ground'))
+const operations = createOperations(el('ops'), send)
 let live: View & { trial?: { attemptsLeft: number; previewsLeft: number } }
 let activeTab = 'pilot'
-let camera: 'flight' | 'map' = 'flight'
+let camera: 'flight' | 'map' | 'atlas' = 'flight'
+let displayed: View
 let watching = false, playing = false, busy = false
 let prediction: Action[] | undefined
 let pending = Promise.resolve(), queued = 0, generation = 0
@@ -62,16 +67,26 @@ function notify(message: string, error = false) {
   toastTimer = window.setTimeout(() => { node.hidden = true }, error ? 8000 : 3500)
 }
 
-function setCamera(mode: 'flight' | 'map') {
+function display(v: View) {
+  displayed = v
+  if (camera === 'atlas') atlas.update(v, catalog)
+  else scene.update(v, catalog)
+}
+
+function setCamera(mode: typeof camera) {
   camera = mode
-  for (const id of ['flight', 'map']) button(id).setAttribute('aria-pressed', String(mode === id))
-  scene.setMode(mode)
+  for (const id of ['flight', 'map', 'atlas']) button(id).setAttribute('aria-pressed', String(mode === id))
+  el('scene').hidden = mode === 'atlas'
+  el('ground').hidden = mode !== 'atlas'
+  if (mode !== 'atlas') scene.setMode(mode)
+  display(displayed)
 }
 
 function lockControls() {
-  const frozen = !live || !!prediction || busy || watching || live.flight.status === 'destroyed'
+  const frozen = !live || !!prediction || busy || watching || live.outcome === 'failed'
+  if (activeTab === 'ops' && live) operations.update(live, catalog, frozen)
   for (const node of document.querySelectorAll<HTMLInputElement>('[data-fly]')) {
-    node.disabled = frozen || (live.docked && node.id === 'manual')
+    node.disabled = frozen || ((live.docked || !!live.frontier?.power.outage) && node.id === 'manual')
   }
   button('step').disabled = frozen || playing
   button('execute').disabled = busy
@@ -117,10 +132,11 @@ function draw(next: View, fresh = false) {
   if (activeTab === 'systems') systems(live, catalog)
   if (activeTab === 'plan') updateBudget(live)
   if (activeTab === 'log') showLog()
-  scene.update(live, catalog)
+  display(live)
   if (playing && prev) {
     const spent = prev.flight.stages[0]?.fuel && !live.flight.stages[0]?.fuel && prev.flight.stages.length === live.flight.stages.length
-    if (spent || live.flight.status === 'destroyed' || (prev.flight.status === 'flying' && live.flight.status === 'landed') || prev.flight.body !== live.flight.body) {
+    if (spent || live.outcome === 'failed' || live.frontier?.power.brownouts !== prev.frontier?.power.brownouts ||
+      (prev.flight.status === 'flying' && live.flight.status === 'landed') || prev.flight.body !== live.flight.body) {
       pause()
       if (spent) notify('Stage empty · time paused')
     }
@@ -135,7 +151,7 @@ function draw(next: View, fresh = false) {
 function clearPreview() {
   if (!prediction) return
   prediction = undefined
-  scene.update(live, catalog)
+  display(live)
   instruments(live, catalog)
   lockControls()
 }
@@ -148,6 +164,7 @@ function tab(name: string) {
     el(node.dataset.tab!).hidden = name !== node.dataset.tab
   }
   activeTab = name
+  if (name === 'ops') lockControls()
   if (name === 'systems') systems(live, catalog)
   if (name === 'plan') {
     pause()
@@ -164,11 +181,11 @@ function tab(name: string) {
 // One active write per run. A rejected revision invalidates every queued input
 // based on it; never replay commands over another pilot's trajectory.
 function send(actions: Action[]) {
-  if (watching || prediction || busy || live.flight.status === 'destroyed') return Promise.resolve()
+  if (watching || prediction || busy || live.outcome === 'failed') return Promise.resolve()
   const token = generation
   queued++
   pending = pending.then(async () => {
-    if (token !== generation || live.flight.status === 'destroyed') return
+    if (token !== generation || live.outcome === 'failed') return
     const { id, revision } = live
     const next = await api<View>('fly', { id, revision, actions })
     draw(next)
@@ -218,25 +235,36 @@ function play() {
 async function preview() {
   pause()
   busy = true
-  const transfer = select('maneuver').value === 'transfer'
-  const request = transfer ? { target: select('body-target').value, periapsis: input('approach').valueAsNumber * 1000 } : null
-  const manual = request ? [] : [planAction()]
+  const maneuver = select('maneuver').value
   lockControls()
   text('preview', 'Calculating…')
   try {
     await pending
     const { id, revision } = live
-    const actions = request ? (await api<{ actions: Action[] }>('transfer', { id, revision, ...request })).actions : manual
+    let actions: Action[]
+    if (maneuver === 'transfer' || maneuver === 'rendezvous') {
+      const request = maneuver === 'transfer' ? { target: select('body-target').value, periapsis: input('approach').valueAsNumber * 1000 }
+        : { seconds: input('intercept').valueAsNumber }
+      actions = (await api<{ actions: Action[] }>(maneuver, { id, revision, ...request })).actions
+    } else if (maneuver === 'program') {
+      actions = JSON.parse(el<HTMLTextAreaElement>('program').value)
+      if (!Array.isArray(actions) || !actions.length) throw new Error('Provide a JSON array of 1–32 flight actions.')
+    } else actions = [planAction()]
     const view = await api<View>('fly', { id, revision, preview: true, actions })
     prediction = actions
     forecast(live, view, catalog)
     const node = actions[0]
-    if (transfer && node.op === 'burn') {
+    if (maneuver === 'transfer' && node.op === 'burn') {
       const detail = document.createElement('p')
       detail.textContent = `Wait ${clock(node.delay!)} · burn ${node.prograde.toFixed(2)} m/s prograde · coast to ${catalog.bodies[view.flight.body].name}.`
       el('forecast').prepend(detail)
     }
-    scene.update(view, catalog)
+    if (actions.length > 1) {
+      const details = document.createElement('details')
+      details.innerHTML = `<summary>Flight program · ${actions.length} actions</summary><pre>${escape(JSON.stringify(actions, null, 2))}</pre>`
+      el('forecast').append(details)
+    }
+    display(view)
     instruments(view, catalog)
   } catch (error) {
     notify((error as Error).message, true)
@@ -258,8 +286,11 @@ function showLog(force = false) {
   if (playing && !force && performance.now() - logTime < 1500) return
   const request = ++logRequest
   logTime = performance.now()
-  api<{ entries: Entry[] }>(`log?id=${live.id}`).then(({ entries }) => {
+  type Note = { actor: string; revision: number; message: string }
+  api<{ entries: Entry[]; notes: Note[] }>(`log?id=${live.id}`).then(({ entries, notes }) => {
     if (request !== logRequest || activeTab !== 'log') return
+    el('comms').hidden = !notes.length
+    el('notes').innerHTML = notes.reverse().map(n => `<li><small>r${n.revision} · ${escape(n.actor)}</small>${escape(n.message)}</li>`).join('')
     const expanded = new Set(Array.from(el('history').querySelectorAll('details[open]'), node => node.id))
     el('history').innerHTML = entries.reverse().map(entry => {
       const { actor, actions, t, altitude, speed: velocity, revision } = entry
@@ -282,9 +313,13 @@ async function report() {
     const overview = list([['Run', r.id], ['Revision', String(r.revision)], ['Seed', String(r.seed)],
       ['Outcome', `${r.outcome} · ${r.score}/100`], ['Guidance', r.assists ? 'Allowed' : 'Disabled'],
       ['Mission time', clock(r.seconds)], ['Δv spent', speed(r.deltaVSpent)], ['Δv remaining', speed(r.deltaVRemaining)]])
+    const x = live.frontier
+    const resources = x ? `<h2>Frontier systems</h2>${list([['Cost', `${integer(x.cost)} credits`], ['Science', String(x.power.science)],
+      ['Time in shadow', clock(x.power.eclipseSeconds)], ['Brownouts', String(x.power.brownouts)], ['Probes deployed', String(x.fleet.deployed)],
+      ['Propellant transferred', `${integer(x.fleet.transferred)} kg`]])}` : ''
     const actors = r.participants.map(p => `<h2>${escape(p.actor)}</h2>${list([['Batches', integer(p.batches)], ['Actions', integer(p.actions)], ['Guided maneuvers', integer(p.guided)]])}`)
     const tools = r.tools.map(t => `<div><h2>${escape(t.actor)} · ${escape(t.tool)}</h2><p>${integer(t.requests)} requests · ${integer(t.errors)} errors · ${integer(t.elapsedMs)} ms</p></div>`)
-    el('report-data').innerHTML = overview + actors.join('') + (tools.length ? `<h2>MCP activity</h2>${tools.join('')}` : '')
+    el('report-data').innerHTML = overview + resources + actors.join('') + (tools.length ? `<h2>MCP activity</h2>${tools.join('')}` : '')
   } catch (error) {
     text('report-data', (error as Error).message)
   }
@@ -297,6 +332,7 @@ async function watch() {
     const next = await api<typeof live>(`view?id=${id}`)
     if (token === generation && watching &&
         (next.revision !== live.revision || next.trial?.attemptsLeft !== live.trial?.attemptsLeft)) draw(next)
+    else if (token === generation && activeTab === 'log') showLog()
   } catch (error) {
     if (token === generation) notify((error as Error).message, true)
   } finally {
@@ -363,8 +399,8 @@ async function manageRuns() {
 }
 
 function setup() {
-  const configure = workshop(catalog, (scenario, design, assists, seed) => {
-    void changeRun(() => api<View>('new', { scenario, design, assists, seed }))
+  const configure = workshop(catalog, (scenario, design, assists, seed, frontier) => {
+    void changeRun(() => api<View>('new', { scenario, design, assists, seed, frontier }))
   })
   for (const close of document.querySelectorAll<HTMLButtonElement>('[data-close]')) close.onclick = () => close.closest('dialog')!.close()
   for (const popup of document.querySelectorAll('dialog')) popup.onclose = () => popup.querySelector('.dialog-error')?.remove()
@@ -388,7 +424,8 @@ function setup() {
   }
   button('flight').onclick = () => setCamera('flight')
   button('map').onclick = () => setCamera('map')
-  button('reset').onclick = () => scene.reset()
+  button('atlas').onclick = () => setCamera('atlas')
+  button('reset').onclick = () => camera === 'atlas' ? atlas.reset() : scene.reset()
   button('play').onclick = () => playing ? pause() : play()
   button('step').onclick = () => send([{ op: 'advance', seconds: 1 }])
   select('warp').onchange = () => { lastTick = performance.now() }
@@ -456,6 +493,7 @@ function setup() {
     if (key === ' ' && (e.target as Element).closest('button')?.matches(':focus-visible')) return
     if (e.repeat && !'wasd'.includes(key)) return
     if (key === 'm') setCamera(camera === 'map' ? 'flight' : 'map')
+    else if (key === 'g') setCamera(camera === 'atlas' ? 'flight' : 'atlas')
     else if (key === '?') button('help').click()
     else if (key === ' ') { e.preventDefault(); button('play').click() }
     else if (key === 'x') button('idle').click()

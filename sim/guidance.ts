@@ -1,4 +1,5 @@
 import type { Clock } from './clock.ts'
+import { weather } from './environment.ts'
 import { engines, event, SLEW_RATE, stage, telemetry } from './flight.ts'
 import { add, clamp, cross, DEG, dot, G0, norm, scale, sub, unit } from './math.ts'
 import { bodies, elements, propagate } from './orbit.ts'
@@ -178,7 +179,8 @@ export function land(clock: Clock) {
     const speed = norm(lateral)
     const g = b.mu / norm(f.r)**2 - t.horizontal**2 / norm(f.r)
     const brake = clamp((a - g) * .28, .3, 6)
-    const desired = Math.min(Math.sqrt(2 * brake * Math.max(0, t.altitude) + 2.25), 1.5 + t.altitude * a / (2 * speed + 1))
+    const height = f.env ? Math.max(0, weather(f).radar) : t.altitude
+    const desired = Math.min(Math.sqrt(2 * brake * height + 2.25), 1.5 + height * a / (2 * speed + 1))
     // Feed forward d(-sqrt(2*b*h + v_floor²))/dt. Feedback alone lags the
     // steepening speed profile on high-altitude descents and saturates too late.
     const deceleration = brake * clamp(-t.vertical / desired, 0, 1)

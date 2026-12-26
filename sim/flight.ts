@@ -1,3 +1,4 @@
+import { density, groundVelocity, heatFlux, soundSpeed, spin, terrainHeight, weather, windAt } from './environment.ts'
 import { add, clamp, cross, DEG, dot, G0, norm, scale, sub, unit } from './math.ts'
 import { bodies, elements, propagate } from './orbit.ts'
 import type { Body, Catalog, Design, Flight, Stage, Telemetry, Vec } from './types.ts'
@@ -51,20 +52,12 @@ export function event(f: Flight, text: string): void {
   if (f.events.length > 100) f.events.shift()
 }
 
-function mass(f: Flight): number {
+export function mass(f: Flight): number {
   const d = f.design
   let kg = 1250 + d.payload + (d.legs ? 180 : 0) + d.chutes * 60 + (d.shield ? 200 : 0)
   for (const s of f.stages) kg += s.dry + s.fuel
-  return kg
-}
-
-function spin(b: Body): number {
-  return b.rotation ? TAU / b.rotation : 0
-}
-
-function groundVelocity(b: Body, r: Vec): Vec {
-  const w = spin(b)
-  return [-w * r[1], w * r[0], 0]
+  // Recovery of a probe that wasn't part of the manifest adds mass.
+  return kg - (f.env?.released ?? 0)
 }
 
 export function createFlight(design: Design): Flight {
@@ -141,10 +134,6 @@ function slew(axis: Vec, target: Vec, seconds: number): Vec {
   return unit(add(scale(axis, Math.cos(theta)), scale(tangent, Math.sin(theta))))
 }
 
-function density(b: Body, altitude: number): number {
-  return altitude >= b.atmosphere || !b.atmosphere ? 0 : b.rho * Math.exp(-Math.max(0, altitude) / b.scaleHeight)
-}
-
 function exhaust(s: Stage, rho: number): number {
   const e = engines[s.engine]
   return G0 * (e.isp + (e.seaIsp - e.isp) * Math.min(1, rho / bodies.haven.rho))
@@ -155,9 +144,10 @@ function flow(s: Stage): number {
   return s.engines * e.thrust / (e.isp * G0)
 }
 
-// Multiply the relative velocity by this coefficient to get drag in newtons.
-function dragScale(f: Flight, axis: Vec, air: Vec, speed: number, q: number): number {
-  if (!q) return 0
+// Force opposing the craft's motion through the air, divided by mass for
+// integration. With kg=1 this returns newtons for the accelerometer.
+function resistance(f: Flight, r: Vec, axis: Vec, air: Vec, speed: number, q: number, mach: number, kg: number): Vec {
+  if (!q) return [0, 0, 0]
   let cdArea = 8 // blunt capsule
   const s = f.stages[0]
   if (s) {
@@ -165,28 +155,45 @@ function dragScale(f: Flight, axis: Vec, air: Vec, speed: number, q: number): nu
     // Cross-flow exposes tank sides; an aligned stack presents its fairing.
     cdArea = 1.35 + 0.55 * (s.engines - 1) + (5 + s.tanks * 2) * (1 - axial * axial)
   }
+  const env = f.env
+  let lift = 0
+  if (env) {
+    // Wave drag around Mach one plus the induced drag of lifting trim.
+    lift = q * cdArea * .55 * env.lift
+    cdArea *= 1 + .28 * Math.exp(-((mach - 1) ** 2) / .09) + .18 * env.lift ** 2
+    cdArea += (env.brake ? 6 : 0) + (env.gear ? .7 : 0) + (env.damaged ? 2 : 0)
+  }
   // Reefing lines limit opening shock until the canopy can fully inflate.
   const canopy = f.chute === 'open' ? f.design.chutes * Math.min(30000, 420 * q) : 0
-  return (q * cdArea + canopy) / speed
+  const drag = scale(air, (q * cdArea + canopy) / speed / kg)
+  if (!lift || !env) return drag
+  // Rotate lift about the air track; +90° banks right. Both components
+  // are perpendicular to airspeed, so lift itself adds no kinetic energy.
+  const right = unit(cross(air, r)), up = cross(right, air)
+  const bank = env.bank * DEG
+  return sub(drag, add(scale(up, lift * Math.cos(bank) / (speed * kg)), scale(right, lift * Math.sin(bank) / kg)))
 }
 
-function properG(f: Flight, b: Body, kg: number, thrust: number, air: Vec, speed: number, q: number): number {
+function properG(f: Flight, b: Body, kg: number, thrust: number, air: Vec, speed: number, q: number, mach: number): number {
   if (f.status !== 'flying') {
     const w = spin(b)
-    const gravity = b.mu / b.radius ** 3
+    const gravity = b.mu / (f.env ? norm(f.r) : b.radius) ** 3
     return Math.hypot((gravity - w*w) * f.r[0], (gravity - w*w) * f.r[1], gravity * f.r[2]) / G0
   }
   const force = scale(f.axis, thrust * f.controls.throttle)
-  return norm(sub(force, scale(air, dragScale(f, f.axis, air, speed, q)))) / (kg * G0)
+  return norm(sub(force, resistance(f, f.r, f.axis, air, speed, q, mach, 1))) / (kg * G0)
 }
 
 export function telemetry(f: Flight): Telemetry {
   const b = bodies[f.body], r = norm(f.r), altitude = Math.max(0, r - b.radius)
   const up = scale(f.r, 1/r), east = eastAt(f.r), north = cross(up, east)
   const vertical = dot(f.v, up)
-  const air = sub(f.v, groundVelocity(b, f.r))
-  const surfaceSpeed = norm(air)
-  const rho = density(b, altitude), q = 0.5 * rho * surfaceSpeed ** 2
+  const surface = sub(f.v, groundVelocity(b, f.r))
+  const surfaceSpeed = norm(surface)
+  const rho = density(b, altitude)
+  const air = f.env && rho ? sub(surface, windAt(b, f.r, r, f.t, f.env.seed)) : surface
+  const speed = air === surface ? surfaceSpeed : norm(air)
+  const q = .5 * rho * speed ** 2, mach = f.env && rho ? speed / soundSpeed(b, altitude) : 0
   const kg = mass(f), active = f.stages[0]
   const fuel = active?.fuel > DRY ? active.fuel : 0
   const thrust = fuel ? flow(active) * exhaust(active, rho) : 0
@@ -206,7 +213,7 @@ export function telemetry(f: Flight): Telemetry {
     pitch, heading: (heading + 360) % 360, lat: Math.asin(clamp(up[2], -1, 1)) / DEG,
     lon: (longitude / DEG + 540) % 360 - 180,
     mass: kg, fuel, deltaV, stageDeltaV, thrust, twr: thrust * r * r / (kg * b.mu),
-    q, density: rho, g: properG(f, b, kg, thrust, air, surfaceSpeed, q), orbit: elements(f, b),
+    q, density: rho, g: properG(f, b, kg, thrust, air, speed, q, mach), orbit: elements(f, b),
   }
 }
 
@@ -216,16 +223,38 @@ function destroy(f: Flight, reason: string): void {
   event(f, reason)
 }
 
+function pressureDamage(f: Flight, q: number): void {
+  const env = f.env!
+  if (q > 170_000) {
+    destroy(f, `Structural breakup · ${(q / 1000).toFixed(1)} kPa dynamic pressure`)
+    return
+  }
+  const limit = env.brake ? 45_000 : env.gear ? 65_000 : 90_000
+  if (!env.damaged && q > limit) {
+    env.damaged = true
+    env.brake = env.gear = false
+    env.lift = 0
+    event(f, `Dynamic pressure exceeded ${limit / 1000} kPa · lost trim, airbrakes and landing gear`)
+  }
+}
+
+function clearance(f: Flight, b: Body, r: Vec, t: number): number {
+  const radius = norm(r), altitude = radius - b.radius
+  if (!f.env || altitude >= 5000) return altitude
+  return altitude - terrainHeight(b, r, f.t + t, radius)
+}
+
 function contact(f: Flight, b: Body): void {
-  f.r = scale(unit(f.r), b.radius)
+  const site = f.env ? weather(f) : null
+  f.r = scale(unit(f.r), b.radius + (site?.elevation ?? 0))
   const ground = groundVelocity(b, f.r)
   const speed = norm(sub(f.v, ground))
-  const limit = f.design.legs ? 8 : 6
+  const limit = site?.safeSpeed ?? (f.design.legs ? 8 : 6)
   f.v = ground
   f.controls.throttle = 0
   if (f.chute === 'open') f.chute = 'cut'
   if (speed > limit) {
-    destroy(f, `Impact on ${b.name} at ${speed.toFixed(2)} m/s (limit ${limit} m/s)`)
+    destroy(f, `Impact on ${b.name} at ${speed.toFixed(2)} m/s (limit ${Number(limit.toFixed(2))} m/s)`)
   } else {
     f.status = 'landed'
     event(f, `Touchdown on ${b.name} at ${speed.toFixed(2)} m/s`)
@@ -235,7 +264,7 @@ function contact(f: Flight, b: Body): void {
 function thermal(f: Flight, dt: number, rho: number, speed: number): void {
   // Sutton-Graves stagnation heating with a 1 m nose radius. Ablation consumes
   // excess flux above 35 kW/m²; the remaining hull load cools exponentially.
-  const flux = 1.83e-4 * Math.sqrt(rho) * speed ** 3
+  const flux = heatFlux(rho, speed)
   const available = f.ablator * SHIELD_ENERGY
   const absorbed = Math.min(available, Math.max(0, flux - 35000) * dt)
   if (absorbed) {
@@ -266,9 +295,9 @@ export function drift(f: Flight, seconds: number, target?: Vec): void {
   const peri = orbit.toPeriapsis
   let dt = orbit.periapsis <= 0 && peri !== null && peri > 0 ? Math.min(peri, seconds) : seconds
   let next = propagate(f, b.mu, dt)
-  const hit = norm(next.r) <= b.radius
+  const hit = clearance(f, b, next.r, dt) <= 0
   if (hit) {
-    dt = impactTime(dt, t => norm(propagate(f, b.mu, t).r) - b.radius)
+    dt = impactTime(dt, t => clearance(f, b, propagate(f, b.mu, t).r, t))
     next = propagate(f, b.mu, dt)
   }
   if (orbit.apoapsis !== null && orbit.toApoapsis !== null && orbit.toApoapsis <= dt) {
@@ -315,13 +344,18 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
     f.axis = slew(f.axis, target ?? aim(f, b), seconds)
     return
   }
-  const kg = mass(f)
+  const kg = mass(f), env = f.env
+  const r = norm(f.r), rho = density(b, r - b.radius)
   const burnout = rate ? s.fuel / rate : Infinity
   let dt = Math.min(seconds, burnout)
+  // Bound the canopy's fastest drag time constant at the reefing transition,
+  // especially for many chutes on a light pod in a dense atmosphere.
+  if (env && rho && (f.chute === 'open' || f.chute === 'armed')) {
+    dt = Math.min(dt, kg / (f.design.chutes * Math.sqrt(2 * rho * 420 * 30000)))
+  }
   const used = dt === burnout ? s.fuel : rate * dt
   const command = target ?? aim(f, b)
   const axis = slew(f.axis, command, dt / 2)
-  const r = norm(f.r), rho = density(b, r - b.radius)
   const thrust = rate ? rate * exhaust(s, rho) : 0
   if (f.status !== 'flying') {
     const radial = thrust * dot(f.r, axis) / (r * kg)
@@ -330,6 +364,7 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
       surface(f, b, dt)
       f.axis = slew(f.axis, target ?? aim(f, b), dt)
       f.peakG = Math.max(f.peakG, support / G0)
+      if (env) env.maxLoad = Math.max(env.maxLoad, f.peakG)
       consume(f, used, used ? -exhaust(s, rho) * Math.log1p(-used / kg) : 0)
       if (seconds > dt) step(f, seconds - dt, target)
       return
@@ -338,24 +373,35 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
     event(f, `Liftoff from ${b.name}`)
   }
 
-  const air = sub(f.v, groundVelocity(b, f.r)), speed = norm(air)
-  const q = 0.5 * rho * speed * speed
-  if (f.chute === 'armed' && rho && r - b.radius < 4500 && dot(f.r, f.v) < 0 && speed < 230 && q < 18000) {
+  let air = sub(f.v, groundVelocity(b, f.r))
+  if (env && rho) air = sub(air, windAt(b, f.r, r, f.t, env.seed))
+  const speed = norm(air), q = 0.5 * rho * speed * speed
+  const mach = env && rho ? speed / soundSpeed(b, r - b.radius) : 0
+  if (env && q > 45_000) {
+    f.peakQ = Math.max(f.peakQ, q)
+    env.maxMach = Math.max(env.maxMach, mach)
+    pressureDamage(f, q)
+    if (f.status !== 'flying') return
+  }
+  if (f.chute === 'armed' && rho && dot(f.r, f.v) < 0 && speed < 230 && q < 18000 &&
+      r - b.radius - (env ? terrainHeight(b, f.r, f.t, r) : 0) < 4500) {
     f.chute = 'open'
     event(f, 'Parachutes deployed')
   }
-  const a0 = sub(sub(scale(axis, thrust / kg), scale(f.r, b.mu / r ** 3)), scale(air, dragScale(f, axis, air, speed, q) / kg))
+  const a0 = sub(sub(scale(axis, thrust / kg), scale(f.r, b.mu / r ** 3)), resistance(f, f.r, axis, air, speed, q, mach, kg))
   const midR = add(f.r, scale(f.v, dt / 2)), midV = add(f.v, scale(a0, dt / 2))
   const radius = norm(midR), midRho = density(b, radius - b.radius)
-  const wind = sub(midV, groundVelocity(b, midR)), midSpeed = norm(wind)
-  const midQ = 0.5 * midRho * midSpeed * midSpeed
+  let midAir = sub(midV, groundVelocity(b, midR))
+  if (env && midRho) midAir = sub(midAir, windAt(b, midR, radius, f.t + dt / 2, env.seed))
+  const midSpeed = norm(midAir), midQ = 0.5 * midRho * midSpeed * midSpeed
+  const midMach = env && midRho ? midSpeed / soundSpeed(b, radius - b.radius) : 0
   const ve = rate ? exhaust(s, midRho) : 0
   const dv = -ve * Math.log1p(-used / kg)
-  const load = sub(scale(axis, dv / dt), scale(wind, dragScale(f, axis, wind, midSpeed, midQ) / (kg - used / 2)))
+  const load = sub(scale(axis, dv / dt), resistance(f, midR, axis, midAir, midSpeed, midQ, midMach, kg - used / 2))
   const acceleration = sub(load, scale(midR, b.mu / radius ** 3))
   const position = (t: number) => add(add(f.r, scale(f.v, t)), scale(acceleration, t * t / 2))
-  const end = position(dt), hit = norm(end) <= b.radius
-  if (hit) dt = impactTime(dt, t => norm(position(t)) - b.radius)
+  const end = position(dt), hit = clearance(f, b, end, dt) <= 0
+  if (hit) dt = impactTime(dt, t => clearance(f, b, position(t), t))
   f.r = hit ? position(dt) : end
   f.v = add(f.v, scale(acceleration, dt))
   f.t += dt
@@ -366,6 +412,11 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
   const burned = hit ? Math.min(used, rate * dt) : used
   consume(f, burned, hit ? -ve * Math.log1p(-burned / kg) : dv)
   thermal(f, dt, midRho, midSpeed)
+  if (env) {
+    env.maxMach = Math.max(env.maxMach, mach, midMach)
+    env.maxLoad = Math.max(env.maxLoad, f.peakG)
+    if (f.status === 'flying' && midQ > 45_000 && midQ > q) pressureDamage(f, midQ)
+  }
   if (hit && f.status === 'flying') contact(f, b)
   if (seconds > dt && f.status === 'flying') step(f, seconds - dt, target)
 }

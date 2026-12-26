@@ -7,6 +7,7 @@ import { Conflict, Ledger } from './ledger.ts'
 import { flySchema, forkSchema, idSchema, newSchema, revisionSchema } from './sim/commands.ts'
 import { catalog, view } from './sim/missions.ts'
 import { bodyPlan } from './sim/planning.ts'
+import { rendezvousPlan } from './sim/prediction.ts'
 
 const web = resolve(import.meta.dirname, 'web')
 const [bundle, html, css] = await Promise.all([
@@ -42,10 +43,20 @@ async function api(req: IncomingMessage, url: URL) {
       const run = db.get(id, params.has('revision') ? revisionSchema.parse(Number(params.get('revision'))) : undefined)
       return { ...view(run), trial: db.trial(id) }
     }
-    case 'GET /api/log': return { entries: db.log(idSchema.parse(params.get('id'))) }
+    case 'GET /api/log': {
+      const id = idSchema.parse(params.get('id'))
+      return { entries: db.log(id), notes: db.notes(id, 50) }
+    }
     case 'GET /api/report': return db.report(idSchema.parse(params.get('id')))
     case 'POST /api/new': return db.create(newSchema.parse(await payload(req)), 'cockpit')
     case 'POST /api/fly': return db.fly(flySchema.parse(await payload(req)), 'cockpit')
+    case 'POST /api/rendezvous': {
+      const args = forkSchema.extend({ seconds: z.number().min(20).max(350) }).parse(await payload(req))
+      if (db.trial(args.id)) throw new Error('Planning disabled during evaluation')
+      const run = db.get(args.id)
+      if (run.revision !== args.revision) throw new Conflict('Flight changed; reload before planning.')
+      return rendezvousPlan(run, args.seconds)
+    }
     case 'POST /api/transfer': {
       const args = forkSchema.extend({ target: z.string().max(40), periapsis: z.number().min(0) }).parse(await payload(req))
       if (db.trial(args.id)) throw new Error('Planning disabled during evaluation')

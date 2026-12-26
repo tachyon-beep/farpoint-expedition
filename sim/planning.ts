@@ -1,4 +1,5 @@
 import { Clock } from './clock.ts'
+import { vehicleCost } from './contracts.ts'
 import { ejectionPlan, leadTime } from './ejection.ts'
 import { createFlight, engines, stage, telemetry } from './flight.ts'
 import { burn } from './guidance.ts'
@@ -17,7 +18,7 @@ export function analyze(design: Design) {
     return { engine: e.name, wetStack: t.mass, fuel: t.fuel, vacuumDeltaV: t.stageDeltaV,
       fullBurnSeconds: t.fuel * e.isp * G0 / (e.thrust * s.engines), seaLevelTwr: t.twr }
   })
-  return { mass: total.mass, vacuumDeltaV: total.deltaV, launchTwr: total.twr, stages }
+  return { mass: total.mass, vacuumDeltaV: total.deltaV, launchTwr: total.twr, cost: vehicleCost(design), stages }
 }
 
 export function altitudePlan(f: Flight, altitude: number) {

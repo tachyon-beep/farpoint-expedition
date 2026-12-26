@@ -165,18 +165,55 @@ function canopy(p: Parts, y: number) {
     }
   }
 }
-export function vehicle(f: Flight, catalog: Catalog) {
+
+function solarWings(p: Parts, y: number, offset: number, columns: number) {
+  for (const side of [-1, 1]) {
+    p.box(side * (offset + columns*.42) / 2, y, 0, offset + columns*.42, .1, .13, gold)
+    for (let i = 0; i < columns; i++) {
+      const x = side * (offset + (i+.5) * .86)
+      p.box(x, y, 0, .84, 1.42, .075, steel)
+      for (let j = 0; j < 6; j++) {
+        p.box(x, y + (j-2.5)*.22, 0, .78, .204, .091, j%2 ? 0x344f8a : 0x233f79)
+      }
+      p.box(x, y, 0, .018, 1.32, .1, seam)
+    }
+  }
+}
+
+export function satellite(kind: string) {
+  const p = new Parts(), tank = kind === 'tanker'
+  p.hull(-.65, 1.3, .6, tank ? ivory : gold)
+  p.hull(-.74,.12,.63,black)
+  p.hull(.65,.1,.61,seam)
+  if (tank) {
+    p.hull(-1.45,.78,.59,paint)
+    p.hull(-1.52,.14,.58,orange)
+  } else if (kind === 'relay') {
+    p.hull(.75,.35,.12,steel)
+    p.hull(1.1,.22,.15,ivory,.86)
+    p.hull(1.32,.03,.86,seam)
+    p.pipe([0,1.3,0],[0,1.69,0],.04,gold)
+  } else {
+    p.hull(-1.05,.32,.38,dark)
+    p.hull(-1.12,.08,.29,0x447fbb)
+  }
+  solarWings(p, 0, .85, 2)
+  return p.finish()
+}
+
+export function vehicle(f: Flight, catalog: Catalog, arrays = false) {
   const p = new Parts(), capsule = 1.25
   let y = 0
   for (const [i, s] of f.stages.entries()) {
     const next = f.stages[i+1]
-    y = stage(p, y, s, catalog, f.stages.length > 1 && i===0, next ? dimensions(next,catalog).radius : capsule, i===0 && f.design.legs && f.stages.length===1)
+    y = stage(p, y, s, catalog, f.stages.length > 1 && i===0, next ? dimensions(next,catalog).radius : capsule, i===0 && (f.env?.gear ?? f.design.legs) && f.stages.length===1)
   }
   if (f.design.shield) {
     p.hull(y,.26,.95,0x4b312b,1.32); y += .26
   }
-  if (f.design.payload && f.stages.length) {
-    const h = .65+Math.cbrt(f.design.payload)/11
+  const payload = f.design.payload - (f.env?.released ?? 0)
+  if (payload && f.stages.length) {
+    const h = .65+Math.cbrt(payload)/11
     p.hull(y,h,capsule,seam)
     for (let j=0; j<12; j++) p.patch(y+.06,h-.12,capsule,tau*j/12,.46,gold)
     y += h
@@ -184,6 +221,13 @@ export function vehicle(f: Flight, catalog: Catalog) {
   p.hull(y,.26,1.29,black); y += .26
   p.hull(y,.18,1.27,orange); y += .18
   p.hull(y,.49,1.25,paint); y += .49
+  if (arrays) solarWings(p, y-.26, 1.62, 4)
+  if (f.env?.brake) {
+    for (let i=0; i<8; i++) {
+      const angle = tau*i/8
+      p.box(...polar(1.5, y-.5, angle), .81, .13, .86, i%2 ? orange : steel, angle)
+    }
+  }
   p.hull(y,2.04,1.25,ivory,.54)
   for (let k=0; k<5; k++) {
     const a = .29+k*tau/5

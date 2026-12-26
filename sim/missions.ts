@@ -1,10 +1,21 @@
-import { createFlight, designs, engines, event, tanks, telemetry } from './flight.ts'
+import { createFlight, engines, event, tanks, telemetry } from './flight.ts'
+import { frontierContracts, parkingOrbit, vehicleCost, vehicles, type Contract, type Rule } from './contracts.ts'
+import { fleetView, probeStation } from './fleet.ts'
+import { initialPower, powerView } from './operations.ts'
+import { weather } from './environment.ts'
+import { siteFix } from './navigation.ts'
+import type { Fleet, Operations, Site } from './frontier.ts'
 import { DEG, add, dot, norm, scale, sub, unit } from './math.ts'
 import { bodies, elements, ephemeris } from './orbit.ts'
-import type { Catalog, Design, Flight, Orbit, Scenario, State, Station, Vec, View } from './types.ts'
+import type { Catalog, Design, Flight, Orbit, State, Station, Vec, View } from './types.ts'
 
 // Ephemeral quantities (orbits, score, target position) are never cached in a save.
 export interface Run {
+  frontier?: {
+    power: Operations; fleet: Fleet; site: Site | null; deadline: number | null
+    budget: number | null; cost: number; failure: string | null
+    imaged: boolean; sunlitDownlink: boolean; relayed: boolean; landedOnSite: boolean; lifted: boolean
+  }
   id: string
   revision: number
   scenario: string
@@ -18,9 +29,6 @@ export interface Run {
   calls: number
 }
 
-type Rule = [string, (run: Run, orbit: Orbit) => boolean]
-const parkingOrbit = '120 km Haven orbit'
-type Contract = Scenario & { rules: Rule[] }
 const space: Rule = ['Climb above the 80 km atmosphere', ({ flight: f }) => f.body === 'haven' && f.maxAltitude >= 80_000]
 const returnHome: Rule = ['Touch down safely on Haven', ({ flight: f }) => f.body === 'haven' && f.status === 'landed']
 const enter = (id: string): Rule => [`Enter ${bodies[id].name}’s sphere of influence`, ({ flight: f }) => f.body === id]
@@ -76,10 +84,11 @@ const contracts: Contract[] = [
     brief: 'Escape Haven, intercept Vesper around Sol and establish a bound orbit above its atmosphere.',
     rules: [enter('sol'), enter('vesper'), ['Stable Vesper orbit', ({ flight: f }, o) => f.body === 'vesper' && safeOrbit(o, bodies.vesper.atmosphere, bodies.vesper.soi - bodies.vesper.radius)]],
   },
+  ...frontierContracts,
 ]
 
 export const catalog: Catalog = {
-  scenarios: contracts.map(({ rules, ...scenario }) => scenario), bodies, designs, engines, tanks,
+  scenarios: contracts.map(({ rules, ...scenario }) => scenario), bodies, designs: vehicles, engines, tanks,
 }
 
 function contract(id: string) {
@@ -98,20 +107,38 @@ function phase(seed: number) {
   return ((Math.imul(seed, 2654435761) >>> 0) / 2**32) * 2 * Math.PI
 }
 
-export function start(id: string, scenario: string, design?: Design, assists = true, seed = 0): Run {
+// Vary time to the ascending node, not ground-track reachability. The site
+// rotates east under that node, so even seeded trials get a pass in orbit one.
+function mappingOrbit(f: Flight, angle: number, site: Site) {
+  const b = bodies.haven, radius = b.radius + 120_000, speed = Math.sqrt(b.mu / radius)
+  const u = -(Math.PI/2 + angle) % (2*Math.PI)
+  const node = site.lon * DEG - u * radius / speed * 2*Math.PI / b.rotation
+  const x: Vec = [Math.cos(node), Math.sin(node), 0]
+  const y: Vec = [-Math.sin(node) * Math.cos(30*DEG), Math.cos(node) * Math.cos(30*DEG), Math.sin(30*DEG)]
+  f.r = add(scale(x, radius * Math.cos(u)), scale(y, radius * Math.sin(u)))
+  f.v = add(scale(x, -speed * Math.sin(u)), scale(y, speed * Math.cos(u)))
+}
+
+export function start(id: string, scenario: string, design?: Design, assists = true, seed = 0, frontier = false): Run {
   const c = contract(scenario)
-  const f = createFlight(design ?? designs[c.design])
+  const f = createFlight(design ?? vehicles[c.design])
   const angle = phase(seed)
-  if (scenario === 'descent') {
+  if (scenario === 'descent' || scenario === 'highlands') {
     f.body = 'lune'
-    const dir = (bodies.lune.phase + 180) * DEG + .4 * Math.sin(angle)
+    const dir = (bodies.lune.phase + 180) * DEG + (scenario === 'highlands' ? .008 : .4) * Math.sin(angle)
     const up: Vec = [Math.cos(dir), Math.sin(dir), 0]
     f.r = scale(up, bodies.lune.radius + 12_000)
     f.v = add(scale(up, -95), scale([-up[1], up[0], 0], 125 + 25 * Math.sin(angle)))
     f.axis = up
     f.status = 'flying'
-  } else if (c.start === parkingOrbit) {
-    Object.assign(f, circle(bodies.haven.radius + 120_000, angle, bodies.haven.mu))
+  } else if (scenario === 'farside') {
+    f.body = 'lune'
+    Object.assign(f, circle(bodies.lune.radius + 90_000, bodies.lune.phase * DEG + angle, bodies.lune.mu))
+    f.axis = unit(f.v)
+    f.status = 'flying'
+  } else if (c.start === parkingOrbit || scenario === 'mapper') {
+    if (scenario === 'mapper') mappingOrbit(f, angle, c.site!)
+    else Object.assign(f, circle(bodies.haven.radius + 120_000, angle, bodies.haven.mu))
     f.axis = unit(f.v)
     f.status = 'flying'
   } else if (seed) {
@@ -122,12 +149,35 @@ export function start(id: string, scenario: string, design?: Design, assists = t
   f.maxAltitude = norm(f.r) - bodies[f.body].radius
   f.events = []
   event(f, `${c.name} · ${c.start}`)
-  return { id, scenario, revision: 0, calls: 0, assists, seed, flight: f, samples: [], sent: [], docked: false, milestones: c.rules.map(() => false) }
+  const run: Run = { id, scenario, revision: 0, calls: 0, assists, seed, flight: f, samples: [], sent: [], docked: false, milestones: c.rules.map(() => false) }
+  if (frontier || c.frontier) {
+    const cost = vehicleCost(f.design)
+    if (c.budget && cost > c.budget) throw new Error(`Vehicle costs ${cost} credits; limit ${c.budget}`)
+    const required = scenario === 'procurement' ? 300 : scenario === 'constellation' ? 750 : scenario === 'farside' ? 250 : 0
+    if (f.design.payload < required) throw new Error(`This contract requires at least ${required} kg of payload`)
+    f.env = { seed, brake: false, lift: 0, bank: 0, gear: f.design.legs, damaged: false, maxMach: 0, maxLoad: 0, released: 0 }
+    const fleet: Fleet = { probes: [], target: null, stationFuel: 4000, transferred: 0, deployed: 0 }
+    const power = initialPower()
+    if (scenario === 'depot') f.stages[0].fuel = 25
+    if (scenario === 'sunrise') power.charge = 16
+    if (scenario === 'salvage') {
+      const radius = bodies.haven.radius + 120_000
+      const offset = (250 + 150*Math.sin(angle)) / radius
+      fleet.probes.push({ ...circle(radius, angle + offset, bodies.haven.mu), id: 'relic', kind: 'surveyor',
+        t: 0, deployedAt: -3600, body: 'haven', status: 'orbiting', mass: 210, fuel: 0, deltaV: 0 })
+      fleet.target = 'relic'
+    }
+    run.frontier = { power, fleet, cost, deadline: c.deadline ?? null, budget: c.budget ?? null, site: c.site ?? null, failure: null,
+      imaged: false, sunlitDownlink: false, relayed: false, landedOnSite: false, lifted: false }
+    event(f, `Frontier · ${cost} credits${c.deadline ? ` · deadline T+${c.deadline}s` : ''}`)
+  }
+  return run
 }
 
 export function station(run: Run): Station | null {
   const f = run.flight
-  if (run.scenario !== 'rendezvous' || f.body !== 'haven') return null
+  if (run.frontier?.fleet.target) return probeStation(run)
+  if ((run.scenario !== 'rendezvous' && run.scenario !== 'depot') || f.body !== 'haven') return null
   const radius = bodies.haven.radius + 120_000
   const lead = 250 + 150 * Math.sin(phase(run.seed))
   const orbit = circle(radius, phase(run.seed) + lead / radius + f.t * Math.sqrt(bodies.haven.mu / radius**3), bodies.haven.mu)
@@ -150,7 +200,19 @@ export function assess(run: Run) {
   const f = run.flight
   if (f.status === 'destroyed') return
   let next = run.milestones.indexOf(false)
-  if (next < 0) return
+  const x = run.frontier
+  if (next < 0 || x?.failure) return
+  if (x) {
+    if (run.scenario === 'sunrise' && x.power.brownouts) x.failure = 'Power lost during the eclipse experiment'
+    if (run.scenario === 'salvage' && x.fleet.probes[0].status === 'lost') x.failure = 'Surveyor destroyed before recovery'
+    if (run.scenario === 'aeronaut' && f.env!.damaged) x.failure = 'Control surfaces damaged'
+    if (x.failure) return
+    if (f.status === 'landed' && x.site) {
+      const fix = siteFix(f, x.site)
+      if (fix && fix.distance <= fix.radius) x.landedOnSite = true
+    }
+    if (!x.lifted && f.env!.lift > 0 && norm(f.r) < bodies[f.body].radius + bodies[f.body].atmosphere && weather(f).mach >= 2) x.lifted = true
+  }
   const rules = contract(run.scenario).rules
   const orbit = elements(f, bodies[f.body])
   while (next < rules.length && rules[next][1](run, orbit)) {
@@ -158,15 +220,19 @@ export function assess(run: Run) {
     event(f, `Objective met · ${rules[next][0]}`)
     next++
   }
+  if (x?.deadline && f.t >= x.deadline && next < rules.length) x.failure = 'Mission deadline exceeded'
 }
 
 export function view(run: Run): View {
   const c = contract(run.scenario)
   const goals = c.rules.map(([text], i) => ({ text, achieved: run.milestones[i] }))
-  const failed = run.flight.status === 'destroyed'
+  const x = run.frontier
+  const failed = run.flight.status === 'destroyed' || !!x?.failure
   const complete = run.milestones.every(Boolean)
   return {
     id: run.id, revision: run.revision, calls: run.calls, assists: run.assists,
+    frontier: x ? { weather: weather(run.flight), power: powerView(run), fleet: fleetView(run), site: siteFix(run.flight, x.site),
+      cost: x.cost, budget: x.budget, deadline: x.deadline, failure: x.failure } : undefined,
     flight: run.flight, telemetry: telemetry(run.flight), station: station(run), docked: run.docked, samples: run.samples,
     mission: { id: c.id, name: c.name, brief: c.brief, goals },
     outcome: failed ? 'failed' : complete ? 'success' : 'active',

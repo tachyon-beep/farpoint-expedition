@@ -27,11 +27,13 @@ test('restricted trials isolate flights and charge failed attempts and previews 
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [entry],
     env: { FARPOINT_DB: file, FARPOINT_TRIAL: id }, stderr: 'pipe' }))
   const tools = (await client.listTools()).tools.map(t => t.name)
-  assert.ok(!tools.includes('plan_transfer') && !tools.includes('fork_flight'))
+  assert.ok(!['plan_transfer', 'plan_rendezvous', 'forecast', 'ground_pass', 'fork_flight'].some(name => tools.includes(name)))
   const other = db.create({ scenario: 'academy' }, 'another')
   assert.ok((await client.callTool({ name: 'observe', arguments: { id: other.id } })).isError)
   const command = { id, revision: 0, actions: [{ op: 'advance' as const, seconds: 2 }] }
   assert.throws(() => db.fly(command, 'cockpit'), /Read-only/)
+  assert.throws(() => db.handoff(id, 0, 'other', 'outside'), /Read-only/)
+  assert.ok(!(await client.callTool({ name: 'handoff', arguments: { id, revision: 0, message: 'Check the next burn' } })).isError)
   assert.throws(() => db.fork(id, 0, 'cockpit'), /cannot be forked/)
   const fly = (args: object) => client.callTool({ name: 'fly', arguments: { ...command, ...args } })
   assert.ok(!(await fly({ preview: true })).isError)
@@ -84,4 +86,40 @@ test('two MCP processes share a mission; preview, fly, recover from conflict and
   assert.equal(report.participants[0].actor, 'pilot')
   assert.equal(report.participants[0].actions, 2)
   assert.equal(report.tools.find((row: {tool:string}) => row.tool === 'preview').requests, 1)
+
+  // An opt-in run, not a forced Frontier scenario: the clock, systems and
+  // precondition stop must also survive reconstruction from revision zero.
+  const frontier = await call(planner, 'start_mission', { scenario: 'rendezvous', frontier: true })
+  const key = frontier.id
+  const snapshot = await call(planner, 'forecast', { id: key, seconds: 800, intervals: 10 })
+  const track = snapshot.points as {sunlight:boolean; charge:number}[]
+  assert.equal(track[0].sunlight, false)
+  assert.ok(track.at(-1)!.sunlight && track[5].charge < track[0].charge)
+  const atlas = await call(planner, 'ground_pass', { id: key, target: { lat: 0, lon: 90 } })
+  const [pass] = atlas.passes as { rise: {dt:number}; set: {dt:number}; closest: {dt:number}; miss: number }[]
+  assert.ok(pass.rise.dt < pass.closest.dt && pass.closest.dt < pass.set.dt && pass.miss < 200)
+  const navigation = await call(pilot, 'observe', { id: key, section: 'navigation' })
+  assert.equal(navigation.t, 0)
+  const plan2 = await call(planner, 'plan_rendezvous', { id: key })
+  const message = 'Use 60 s intercept; dock at 1 m/s or less.'
+  await call(planner, 'handoff', { id: key, revision: 0, message })
+  const log = await call(pilot, 'flight_log', { id: key })
+  assert.deepEqual((log.recentHandoffs as {message:string}[]).map(x => x.message), [message])
+  const capture = await call(pilot, 'fly', { id: key, revision: 0, actions: [...plan2.actions as object[], { op: 'dock' },
+    { op: 'guard', metric: 'charge', min: 300 }, { op: 'undock' }] })
+  assert.equal(capture.docked, true)
+  assert.ok((await planner.callTool({ name: 'handoff', arguments: { id: key, revision: 0, message } })).isError)
+  function cli(...args: string[]) {
+    return JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname, '..', 'evaluate.ts'), ...args], {
+      encoding: 'utf8', env: { FARPOINT_DB: file }, stdio: ['ignore', 'pipe', 'pipe'],
+    }))
+  }
+  const verified = cli(String(key))
+  assert.equal(verified.replay, 'matched')
+  assert.equal(verified.handoffs[0].actor, 'planner')
+  assert.equal(verified.milestones.at(-1).actor, 'pilot')
+  assert.equal(verified.participants[0].actions, (plan2.actions as object[]).length + 2)
+  const comparison = cli('compare', id, String(key))
+  assert.deepEqual(comparison.runs.map((r: {outcome:string}) => r.outcome), ['success','success'])
+  assert.ok(comparison.runs[1].errors > 0 && comparison.runs[1].frontier.charge < 300)
 })

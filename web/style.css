@@ -67,7 +67,7 @@ body { display: grid; grid-template-rows: 68px minmax(0, 1fr); height: 100dvh; }
 #runs-open { background: none; border-color: transparent; padding-inline: 8px; }
 main { display: grid; grid-template: minmax(0,1fr) auto / minmax(0,1fr) clamp(334px, 26vw, 390px); }
 .viewport { position: relative; min-height: 0; isolation: isolate; }
-#scene { position: absolute; inset: 0; overflow: hidden; }
+#scene, #ground { position: absolute; inset: 0; overflow: hidden; }
 #notice { position: absolute; z-index: 10; bottom: 22px; left: 50%; transform: translateX(-50%); width: max-content; max-width: 85%; padding: 10px 15px; border-radius: 8px; border: 1px solid var(--edge); background: #0c131df5; font-size: 13px; box-shadow: 0 8px 24px #0005; }
 #notice.error, .warning { color: #ffab7d; }
 #notice button { margin-left: 10px; height: 30px; }
@@ -100,7 +100,10 @@ aside { grid-area: 1 / 2 / span 2; background: var(--panel); border-left: 1px so
 #goals li.done { color: var(--mint); }
 #goals li.done::before { width: 10px; height: 5px; border: solid var(--mint); border-width: 0 0 2px 2px; border-radius: 0; transform: rotate(-45deg); }
 #brief { margin-top: 12px; }
-.tabs { display: grid; grid-template-columns: repeat(4,1fr); background: #0e141c; border-block: 1px solid var(--rule); position: sticky; top: 0; z-index: 2; }
+#ops-line { display: flex; flex-wrap: wrap; gap: 6px 13px; margin-top: 14px; color: var(--mint); font: 12px var(--mono); }
+#time-left { margin-left: auto; color: #c6d5e0; }
+.tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: #0e141c; border-block: 1px solid var(--rule); position: sticky; top: 0; z-index: 2; }
+.tabs:has(#ops-tab:not([hidden])) button { font-size: 12px; }
 .tabs button { background: none; border: none; height: 44px; border-radius: 0; color: var(--dim); padding-inline: 0; }
 .tabs button[aria-pressed=true] { color: var(--orange); box-shadow: inset 0 -2px var(--orange); }
 .panel { padding: 20px var(--gap); }
@@ -133,6 +136,10 @@ aside { grid-area: 1 / 2 / span 2; background: var(--panel); border-left: 1px so
 /* Planning, systems and logs */
 #planner fieldset, #plan-fields, #result, #forecast, #systems, #log { display: grid; gap: 15px; }
 #maneuver { width: 100%; margin-top: -7px; }
+#program { width: 100%; color: var(--ink); font: 12px/1.6 var(--mono); background: #0c121a; border: 1px solid var(--edge); padding: 9px; border-radius: 7px; resize: vertical; }
+#notes li { white-space: pre-wrap; color: #c4d1db; }
+.frontier-option { border: 1px solid var(--rule); padding: 12px; border-radius: 8px; }
+.frontier-option p { margin: 5px 0 0 24px; font-size: 12px; }
 #transfer summary { cursor: pointer; font-size: 13px; color: var(--mint); }
 #transfer .row { margin-block: 10px; align-items: end; }
 #transfer p { font-size: 12px; }
@@ -145,7 +152,8 @@ aside { grid-area: 1 / 2 / span 2; background: var(--panel); border-left: 1px so
 #log li:first-child { padding-top: 0; }
 #log li small { display: block; color: var(--mint); font-family: var(--mono); font-size: 11px; margin-bottom: 3px; }
 #log details summary { cursor: pointer; }
-#log pre { font: 12px/1.6 var(--mono); color: #b3c4d2; white-space: pre-wrap; }
+#log pre, #forecast pre { font: 12px/1.6 var(--mono); color: #b3c4d2; white-space: pre-wrap; overflow-wrap: anywhere; }
+#forecast summary { cursor: pointer; color: var(--mint); font-size: 13px; }
 #export { color: var(--mint); font-size: 12px; }
 #report-data dd { max-width: 240px; }
 /* Mission dialogs */
@@ -193,7 +201,7 @@ dialog footer { bottom: 0; border-top: 1px solid var(--rule); justify-content: f
   .strip .kicker span, .files button:not(.icon) svg { display: none; }
   .strip > div { padding-inline: 10px; }
 }
-@media (min-width: 861px) and (max-width: 980px) {
+@media (min-width: 861px) and (max-width: 1080px) {
   .toggle svg { display: none; }
   .brand { font-size: 0; }
   .strip .kicker svg { display: none; }
@@ -219,7 +227,8 @@ dialog footer { bottom: 0; border-top: 1px solid var(--rule); justify-content: f
   .bar { padding: 8px 11px; }
   .brand { font-size: 14px; }
   .bar :is(#runs-open,#new-open) { font-size: 12px; padding-inline: 7px; height: 32px; }
-  .toggle button { font-size: 12px; padding-inline: 10px; }
+  .toggle button { font-size: 12px; padding-inline: 6px; }
+  #reset { display: none; }
   .toggle svg, .time .kicker { display: none; }
   .time { font-size: 13px; }
   .transport button:first-child { padding: 0 8px; }
@@ -241,8 +250,9 @@ dialog footer { bottom: 0; border-top: 1px solid var(--rule); justify-content: f
   .bar { padding-inline: 6px; }
   .brand { font-size: 12px; }
   .bar .icon { width: 27px; }
-  .toggle button { padding-inline: 6px; }
+  .toggle button { padding-inline: 4px; }
   .time { font-size: 11px; }
+  .brand svg { width: 23px; }
   .strip > div { padding-inline: 8px; }
   .strip strong { font-size: 14px; }
 }

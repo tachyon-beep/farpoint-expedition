@@ -32,6 +32,11 @@ export class Ledger {
         ms REAL NOT NULL, bytes INTEGER NOT NULL, error TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP
       );
       CREATE INDEX IF NOT EXISTS requests_by_run ON requests(id);
+      CREATE TABLE IF NOT EXISTS handoffs (
+        seq INTEGER PRIMARY KEY, id TEXT NOT NULL, revision INTEGER NOT NULL,
+        actor TEXT NOT NULL, message TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS handoffs_by_run ON handoffs(id, seq);
       CREATE TABLE IF NOT EXISTS trials (
         id TEXT PRIMARY KEY, attempts INTEGER NOT NULL, previews INTEGER NOT NULL,
         attemptsLeft INTEGER NOT NULL, previewsLeft INTEGER NOT NULL
@@ -74,7 +79,7 @@ export class Ledger {
   }
 
   create(args: z.infer<typeof newSchema>, actor: string) {
-    const run = start(randomBytes(8).toString('hex'), args.scenario, args.design, args.assists, args.seed)
+    const run = start(randomBytes(8).toString('hex'), args.scenario, args.design, args.assists, args.seed, args.frontier)
     return this.save(run, actor, [])
   }
 
@@ -82,10 +87,10 @@ export class Ledger {
     return this.db.prepare('SELECT * FROM trials WHERE id=?').get(id)
   }
 
-  reserve(scenario: string, seed: number, attempts: number, previews: number) {
+  reserve(scenario: string, seed: number, attempts: number, previews: number, frontier = false) {
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      const { id } = this.create({ scenario, seed, assists: false }, 'evaluator')
+      const { id } = this.create({ scenario, seed, assists: false, frontier }, 'evaluator')
       this.db.prepare('INSERT INTO trials VALUES (?,?,?,?,?)').run(id, attempts, previews, attempts, previews)
       this.db.exec('COMMIT')
       return id
@@ -111,10 +116,24 @@ export class Ledger {
         WHERE id=? AND attemptsLeft>0 AND previewsLeft>=?`).run(previews, args.id, previews)
       if (!reserved.changes) throw new Error('Trial flight or preview budget exhausted. Check evaluate.')
     }
-    execute(run, args.actions)
+    const count = execute(run, args.actions)
     if (args.preview) return view(run)
     run.revision++
-    return this.save(run, actor, args.actions)
+    // Never attribute unexecuted suffixes to a pilot after a guard or crash.
+    return this.save(run, actor, count === args.actions.length ? args.actions : args.actions.slice(0, count))
+  }
+
+  handoff(id: string, revision: number, actor: string, message: string, trialId?: string) {
+    if (trialId !== id && this.trial(id)) throw new Error('Read-only trial. Use the assigned MCP process to leave a handoff.')
+    const result = this.db.prepare(`INSERT INTO handoffs(id,revision,actor,message)
+      SELECT ?,?,?,? WHERE (SELECT max(revision) FROM flights WHERE id=?)=?`).run(id, revision, actor, message, id, revision)
+    if (!result.changes) throw new Conflict('Handoff requires the current revision. Observe and review your plan.')
+    return { seq: Number(result.lastInsertRowid), revision, actor }
+  }
+
+  notes(id: string, limit = 10) {
+    const rows = this.db.prepare(`SELECT seq,revision,actor,message,created FROM handoffs WHERE id=? ORDER BY seq DESC LIMIT ?`).all(id, limit)
+    return rows.reverse()
   }
 
   record(actor: string, tool: string, request: { id?: string; revision?: number }, ms: number, bytes: number, error?: string) {
@@ -129,13 +148,25 @@ export class Ledger {
     const participants = this.db.prepare(`SELECT actor,count(*) AS batches,sum(json_array_length(actions)) AS actions,
       sum((SELECT count(*) FROM json_each(actions) WHERE json_extract(value,'$.op') IN ('ascent','land','circularize'))) AS guided
       FROM flights WHERE id=? AND revision>0 GROUP BY actor`).all(id)
+    const milestones = this.db.prepare(`SELECT f.revision, f.actor, f.t AS bySecond, m.key AS goal
+      FROM flights f, json_each(f.state, '$.milestones') m WHERE f.id=? AND m.value=1
+      AND NOT EXISTS (SELECT 1 FROM flights before WHERE before.id=f.id AND before.revision=f.revision-1
+        AND json_extract(before.state, '$.milestones['||m.key||']')=1)
+      ORDER BY f.revision, m.key`).all(id)
+    const x = v.frontier
     const tools = this.db.prepare(`SELECT actor,tool,count(*) AS requests,count(error) AS errors,
       round(sum(ms),2) AS elapsedMs,sum(bytes) AS responseBytes FROM requests WHERE id=? GROUP BY actor,tool`).all(id)
     return {
       id, revision: run.revision, initial, trial: this.trial(id), seed: run.seed, assists: run.assists, vehicle: run.flight.design,
       mission: v.mission, outcome: v.outcome, score: v.score, status: run.flight.status, body: run.flight.body,
       seconds: run.flight.t, deltaVSpent: run.flight.expended, deltaVRemaining: v.telemetry.deltaV,
-      peakG: run.flight.peakG, peakHeat: run.flight.peakHeat, peakQ: run.flight.peakQ, participants, tools,
+      peakG: run.flight.peakG, peakHeat: run.flight.peakHeat, peakQ: run.flight.peakQ, participants, tools, milestones,
+      handoffs: this.db.prepare('SELECT actor, count(*) AS notes FROM handoffs WHERE id=? GROUP BY actor').all(id),
+      frontier: x && { cost: x.cost, budget: x.budget, deadline: x.deadline, failure: x.failure, damaged: run.flight.env!.damaged,
+        peakMach: run.flight.env!.maxMach, eclipseSeconds: x.power.eclipseSeconds, brownouts: x.power.brownouts, charge: x.power.charge,
+        science: x.power.science, surveys: x.power.records.length, downlinked: x.power.downlinked.length, arrays: x.power.arrays,
+        deployed: x.fleet.deployed, transferred: x.fleet.transferred, recovered: x.fleet.probes.filter(p => p.status === 'recovered').length,
+        lost: x.fleet.probes.filter(p => p.status === 'lost').length },
     }
   }
 }

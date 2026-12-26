@@ -19,6 +19,7 @@
       <div class="toggle">
         <button id="flight" aria-pressed="true" title="Flight view (M)"><svg viewBox="0 0 24 24"><path d="M8 15 5 12l4-1c3-5 7-7 12-8-1 5-3 9-8 12l-1 4-3-3zM4 17l-2 5 5-2"/><circle cx="15" cy="9" r="1"/></svg>Flight</button>
         <button id="map" aria-pressed="false" title="Orbital map (M)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><ellipse cx="12" cy="12" rx="11" ry="6" transform="rotate(-35 12 12)"/><circle cx="6" cy="9" r="1.8" fill="currentColor"/></svg>Map</button>
+        <button id="atlas" aria-pressed="false" title="Ground tracks and terrain (G)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/><path d="M2 12h20M4 6h16M4 18h16"/></svg>Atlas</button>
       </div>
       <button class="icon" id="reset" aria-label="Reset camera" title="Reset camera"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/><circle cx="12" cy="12" r="1"/></svg></button>
     </nav>
@@ -39,6 +40,7 @@
   <main>
     <section class="viewport" aria-label="Spacecraft view">
       <div id="scene"></div>
+      <div id="ground" hidden></div>
       <div id="notice" role="status">Connecting to mission control…</div>
     </section>
     <section class="strip" aria-label="Trajectory telemetry">
@@ -57,9 +59,10 @@
         </div>
         <p id="brief" hidden></p>
         <ul id="goals"></ul>
+        <div id="ops-line" hidden><span id="bus"></span><span id="signal"></span><span id="time-left"></span></div>
       </section>
       <nav class="tabs" aria-label="Console panels">
-        <button data-tab="pilot" aria-pressed="true">Pilot</button><button data-tab="plan" aria-pressed="false">Plan</button><button data-tab="systems" aria-pressed="false">Systems</button><button data-tab="log" aria-pressed="false">Log</button>
+        <button data-tab="pilot" aria-pressed="true">Pilot</button><button data-tab="plan" aria-pressed="false">Plan</button><button data-tab="ops" id="ops-tab" aria-pressed="false" hidden>Ops</button><button data-tab="systems" aria-pressed="false">Systems</button><button data-tab="log" aria-pressed="false">Log</button>
       </nav>
       <section id="pilot" class="panel">
         <section class="ship">
@@ -103,6 +106,8 @@
             <select id="maneuver" name="op">
               <option value="burn">Vector burn</option><option value="advance">Advance time</option>
               <option value="transfer">Body transfer</option>
+              <option value="rendezvous">Rendezvous</option>
+              <option value="program">Flight program</option>
               <optgroup label="Guidance"><option value="ascent">Auto ascent</option><option value="circularize">Circularize</option><option value="land">Auto land</option></optgroup>
             </select>
             <div id="plan-fields"></div>
@@ -112,11 +117,13 @@
         </form>
         <div id="result" hidden><div id="forecast"></div><div class="actions"><button id="edit-plan">Edit plan</button><button id="execute" class="primary">Execute</button></div></div>
       </section>
+      <section id="ops" class="panel" hidden></section>
       <section id="systems" class="panel" hidden></section>
       <section id="log" class="panel" hidden>
         <div class="row"><h2>Flight events</h2><button class="small" id="fork">Fork run</button></div>
         <ol id="events"></ol>
         <div class="row"><button class="small" id="report-open">Evaluation report</button><a id="export" download>Download JSON</a></div>
+        <section id="comms" hidden><h2>Team handoffs</h2><ol id="notes"></ol></section>
         <div class="row"><h2>Command history</h2><small id="calls"></small></div>
         <ol id="history"></ol>
       </section>
@@ -131,6 +138,10 @@
     <form id="configuration">
       <label>Scenario<select id="scenario"></select></label>
       <p id="scenario-info"></p>
+      <div class="frontier-option">
+        <label class="check"><input id="frontier" type="checkbox">Frontier systems</label>
+        <p>Terrain, weather, power, radio, science and deployable spacecraft. Required for Frontier missions.</p>
+      </div>
       <div class="pair"><label class="check"><input id="assists" type="checkbox" checked>Enable flight guidance</label><label>Scenario seed<input id="seed" type="number" min="0" max="4294967295" value="0" required></label></div>
       <div class="row"><label class="grow">Vehicle<select id="design"></select></label><button id="customize" type="button">Customize</button></div>
       <fieldset id="custom" hidden disabled>
@@ -163,10 +174,16 @@
       <p>Above Haven’s 80 km atmosphere, use <b>Plan → Circularize</b> at apoapsis or burn prograde near the top to raise your periapsis, the lowest point. To return, burn retrograde to lower periapsis into the atmosphere. Jettison the engine stack for capsule entry; arm the chute before landing.</p>
       <h2>Fly to another world</h2>
       <p>Try <b>Silver arc</b>. In <b>Plan → Body transfer</b>, target Lune at 50 km. Preview the encounter and check periapsis, then execute. You are now approaching on an escape trajectory. Use <b>Circularize → Periapsis</b> for capture. On airless bodies, landing guidance works below 200 km. Use a vehicle with legs.</p>
+      <h2>Frontier operations</h2>
+      <p>Start with <b>First sunrise</b>. Open <b>Ops</b> to adjust loads, deploy arrays, fly probes, refuel or scan a biome. Charge is in Wh. Stow arrays before 4 kPa. An outage cuts thrust; body cells still charge in sunlight. Use <b>Plan → Advance time</b> to stop at eclipse, contact or full charge.</p>
+      <p>In <b>Atlas</b>, inspect a point for elevation and upcoming passes. Tracks are vacuum projections. Use radar height on approach; slope reduces safe touchdown speed. In air, bank 0° lifts up and +90° banks right. Retract brakes before 45 kPa and gear before 65 kPa. Even clean, controls fail above 90 kPa.</p>
+      <p>Allow 250 kg per relay, 300 kg per surveyor and 1,200 kg per tanker. Deploy in vacuum. Select a probe in Ops and use <b>Plan → Rendezvous</b> within 10 km. Recover or refuel after 60 s within 10 m and 1 m/s. Dock at Waystation via Pilot.</p>
+      <h2>Flight programs</h2>
+      <p>Paste a JSON array of up to 32 MCP actions into <b>Plan → Flight program</b>. Preview before executing. A failed guard cuts thrust and commits only the executed prefix. Invalid commands reject the batch. Team handoffs appear in Log.</p>
       <h2>Connect a pilot</h2>
       <p>From the project folder, run <code>node evaluate.ts config</code> to get a local MCP client entry. Open <b>Runs → Watch</b> to follow an agent. Use <code>node evaluate.ts --help</code> for restricted trials and deterministic replay. For team flights use distinct actor labels with the same database.</p>
       <h2>Simulation limits</h2>
-      <p>Gravity switches at sphere-of-influence boundaries. Bodies follow circular orbits. Terrain is visual; contact uses a rotating sphere. The craft steers with a limited slew rate rather than simulated joint loads. Use 6 m/s or less for touchdown, 8 m/s with legs. The station captures within 10 m at 1 m/s or less.</p>
+      <p>Gravity switches at sphere-of-influence boundaries. Bodies follow circular orbits. Classic flights use a rotating sphere; Frontier flights use rotating terrain. The craft steers with a limited slew rate rather than simulated joint loads. Probe impulses are instantaneous. Radio delay is reported, not imposed on onboard commands.</p>
       <h2>Time &amp; controls</h2>
       <p>Time advances only during play, a step or a commanded maneuver. Use low warp during burns and descent. Changes to throttle and attitude take effect on the next step. <b>Runs</b> lets you fork from any saved revision to retry.</p>
       <dl><dt>Play / pause</dt><dd>Space</dd><dt>Flight / map</dt><dd>M</dd><dt>Full / cut throttle</dt><dd>Z / X</dd><dt>Pitch up / down 5°</dt><dd>W / S</dd><dt>Heading left / right 5°</dt><dd>A / D</dd><dt>Flight guide</dt><dd>?</dd></dl>

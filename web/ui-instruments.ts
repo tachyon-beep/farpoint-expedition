@@ -48,7 +48,7 @@ export function instruments(v: View, catalog: Catalog) {
   readout('vertical', `${t.vertical >= .05 ? '+' : ''}${speed(t.vertical)}`)
   readout('apo', grounded ? '—' : distance(o.apoapsis))
   readout('peri', grounded ? '—' : distance(o.periapsis))
-  text('reference', `${catalog.bodies[f.body].name} · ASL`)
+  text('reference', v.frontier && t.altitude < 200_000 ? `Radar ${distance(v.frontier.weather.radar)}` : `${catalog.bodies[f.body].name} · ASL`)
   text('orbital-speed', `Orbit ${speed(t.speed)}`)
   text('horizontal', `Horiz. ${speed(t.horizontal)}`)
   text('to-apo', grounded ? 'High point' : o.toApoapsis === null ? 'Unbound' : `In ${clock(o.toApoapsis)}`)
@@ -57,7 +57,17 @@ export function instruments(v: View, catalog: Catalog) {
 
 export function mission(v: View, prev?: View) {
   const labels = { pad: 'On pad', landed: 'Landed', flying: v.docked ? 'Docked' : 'In flight', destroyed: 'Vehicle lost' }
-  text('status', v.outcome === 'success' ? 'Mission complete' : labels[v.flight.status])
+  const x = v.frontier
+  el('ops-tab').hidden = el('ops-line').hidden = !x
+  if (x) {
+    const p = x.power
+    text('bus', p.outage ? 'No power' : `${percent(p.charge / p.capacity)} · ${p.sunlight ? 'Sun' : 'Eclipse'}`)
+    el('bus').classList.toggle('warning', p.charge < p.capacity * .2)
+    text('signal', p.link ? 'Linked' : 'No link')
+    el('signal').classList.toggle('warning', !p.link)
+    text('time-left', x.deadline && v.outcome === 'active' ? `−${clock(Math.max(0, x.deadline - v.flight.t))}` : '')
+  }
+  text('status', v.outcome === 'success' ? 'Mission complete' : x?.failure ? 'Contract failed' : labels[v.flight.status])
   el('status').classList.toggle('failed', v.outcome === 'failed')
   if (prev?.id === v.id && prev.score === v.score && v.outcome === prev.outcome) return
   text('mission-name', v.mission.name)
@@ -105,7 +115,7 @@ export function controls(v: View) {
 }
 
 export function guidance(v: View, catalog: Catalog) {
-  if (!v.assists || v.docked) return null
+  if (!v.assists || v.docked || v.frontier?.power.outage) return null
   if (v.flight.status === 'pad' || (v.flight.status === 'landed' && !catalog.bodies[v.flight.body].atmosphere)) return 'ascent'
   if (v.flight.status !== 'flying') return null
   if (catalog.bodies[v.flight.body].atmosphere === 0 && v.telemetry.orbit.periapsis <= 0) return 'land'
@@ -130,18 +140,21 @@ export function pilot(v: View, catalog: Catalog, prev?: View) {
   el('fuel').title = s ? `${integer(s.fuel)} / ${integer(s.capacity)} kg` : 'No tanks attached'
   text('dv', `${integer(t.deltaV)} m/s`)
   text('twr', t.twr.toFixed(2))
-  el('launch').hidden = !grounded || !s
+  el('launch').hidden = !grounded || !s || !!v.frontier?.power.outage
   el('guided').hidden = !guide || !s
   el('launch-row').hidden = el('launch').hidden && el('guided').hidden
   text('launch-label', f.status === 'landed' ? 'Lift off' : 'Launch')
   if (guide) text('guided-label', { ascent: 'Auto ascent', circularize: 'Circularize', land: 'Auto land' }[guide])
   let hint = ''
   if (f.status === 'destroyed') hint = `${f.events.at(-1)?.text ?? 'Vehicle lost'}. Fork an earlier revision in Runs to try again.`
-  else if (v.docked) hint = 'Docked at the station. Undock before maneuvering.'
+  else if (v.frontier?.failure) hint = `${v.frontier.failure}. Fork an earlier revision in Runs.`
+  else if (v.frontier?.power.outage) hint = 'Bus offline. Open Ops to enable economy and deploy solar arrays, then advance to sunlight.'
+  else if (v.frontier && v.frontier.power.charge < 60) hint = 'Low charge. Open Ops to adjust the power budget before advancing time.'
+  else if (v.docked) hint = v.frontier ? 'Docked. Open Ops → Fleet & service to refuel.' : 'Docked at the station. Undock before maneuvering.'
   else if (f.status === 'landed') hint = 'Touchdown confirmed. Collect a surface sample for transmission.'
   else if (s && !s.fuel) hint = `Stage empty. ${f.stages.length > 1 ? 'Stage to engage the next engine.' : 'Jettison for capsule entry.'}`
   else if (f.status === 'pad') hint = t.twr <= 1 ? 'Low thrust. Use a lighter stack or more engines to lift off.' : guide ? 'Launch to fly manually, or use Auto ascent for a guided orbit.' : 'Launch starts time at full throttle. Pitch down gradually to gain horizontal speed.'
-  else if (v.station) hint = `${v.station.name} · ${distance(v.station.distance)} away · ${speed(v.station.relativeSpeed)} relative`
+  else if (v.station) hint = `${v.station.name} · ${distance(v.station.distance)} away · ${speed(v.station.relativeSpeed)} relative. ${v.station.distance > 10 ? 'Plan → Rendezvous to approach.' : v.frontier?.fleet.target ? 'Service the target in Ops.' : 'Dock at ≤1 m/s.'}`
   else if (f.chute === 'armed') hint = 'Chute armed. Deploys on descent below 4.5 km, 230 m/s and 18 kPa.'
   else if (t.altitude < catalog.bodies[f.body].atmosphere && t.vertical > 0) hint = 'Pitch 90° points up, 0° flies level. Heading 90° is east.'
   else if (v.outcome === 'success') hint = 'Objectives complete. Continue flying or choose a new mission.'
@@ -154,7 +167,7 @@ export function pilot(v: View, catalog: Catalog, prev?: View) {
   const chute = f.design.chutes === 0 ? 'No chute' : { packed: 'Arm chute', armed: 'Armed', open: 'Deployed', cut: 'Chute cut' }[f.chute]
   text('chute-label', chute)
   button('chute').disabled = !f.design.chutes || f.chute !== 'packed'
-  el('dock').hidden = !v.station
+  el('dock').hidden = !v.station || !!v.frontier?.fleet.target
   text('dock', v.docked ? 'Undock' : 'Dock')
   el('sample').hidden = f.status !== 'landed' || v.samples.includes(f.body)
   el('transmit').hidden = !v.samples.length || v.docked

@@ -1,5 +1,5 @@
 import { add, clamp, cross, dot, norm, scale, sub, unit } from '../sim/math.ts'
-import { ephemeris } from '../sim/orbit.ts'
+import { elements, ephemeris } from '../sim/orbit.ts'
 import type { Body, Catalog, State, Vec, View } from '../sim/types.ts'
 import { globe, glow, stars, type Paint } from './scene-sky.ts'
 
@@ -168,8 +168,17 @@ export function orbitChart() {
       }
       if (current===primary) markers.push({point:relative(vessel),text:f.design.name.toUpperCase(),id:'local',color:mint,radius:9,kind:'ship'})
       const arcs=home===primary && f.status==='flying'?conic(f,home,orbit.apoapsis,orbit.periapsis,relative,nodes):[]
-      const path=station && home===primary?ring(station):null
-      if (station && path) markers.push({point:relative(station.r),text:`${station.name.toUpperCase()} · ${lengthLabel(station.distance)}`,color:orange,radius:8,id:'station',kind:'station'})
+      const fleet=view.frontier?.fleet
+      const path=station && !fleet?.target && home===primary?ring(station):null
+      if (station && home===primary) markers.push({point:relative(station.r),text:`${station.name.toUpperCase()} · ${lengthLabel(station.distance)}`,color:orange,radius:8,id:'station',kind:'station'})
+      const tracks: { arcs: Point[][]; color: string }[]=[]
+      if (fleet) for (const p of fleet.probes) {
+        if (p.body!==primary.id || p.status!=='orbiting') continue
+        const picked=p.id===fleet.target, o=elements(p,primary)
+        const color=picked?orange:p.kind==='relay'?'#a5beff':p.kind==='tanker'?'#f7d278':'#e4adff'
+        if (!picked) markers.push({point:relative(p.r),text:p.id.toUpperCase(),color,radius:6,kind:'station'})
+        tracks.push({arcs:conic(p,primary,o.apoapsis,o.periapsis,relative,[]),color})
+      }
       for (const front of [false,true]) {
         if (front && Math.hypot(center.x-w/2,center.y-h/2)<radius*1.5+Math.hypot(w,h)) {
           const r=Math.max(10,radius)
@@ -178,6 +187,11 @@ export function orbitChart() {
           }
           globe(ctx,primary,center.x,center.y,r)
           markers.push({point:center,text:primary.name.toUpperCase(),color:ivory,radius:r,id:primary.id})
+        }
+        if (tracks.length) {
+          ctx.setLineDash([5,5])
+          for (const track of tracks) for (const arc of track.arcs) stroke(arc,track.color,1.1,front)
+          ctx.setLineDash([])
         }
         for (const arc of arcs) stroke(arc,mint,1.8,front)
         if (path) {ctx.setLineDash([6,7]);stroke(path,orange,1.45,front);ctx.setLineDash([])}

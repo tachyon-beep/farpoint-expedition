@@ -168,9 +168,9 @@ function crossing(o: Conic, radius: number, outward: boolean) {
 
 type Trajectory = Pick<Flight, 'r' | 'v' | 'body' | 't'>
 
-export function coastLimit(f: Trajectory): number {
+export function coastLimit(f: Trajectory, terrainClearance = 0): number {
   const b = bodies[f.body], o = conic(f, b.mu)
-  const floor = b.radius + b.atmosphere
+  const floor = b.radius + Math.max(b.atmosphere, terrainClearance)
   if (o.r <= floor || (b.parent && o.r > b.soi)) return 0.1
   let limit = crossing(o, floor, false)
   if (b.parent) limit = Math.min(limit, crossing(o, b.soi, true))

@@ -3,7 +3,7 @@ import { clamp, cross, DEG, dot, sub, unit } from '../sim/math.ts'
 import type { Catalog, Vec, View } from '../sim/types.ts'
 import { effects, navball } from './scene-hud.ts'
 import { lengthLabel, orbitChart } from './scene-map.ts'
-import { launchSite, orbitalStation, vehicle } from './scene-model.ts'
+import { launchSite, orbitalStation, satellite, vehicle } from './scene-model.ts'
 import { renderer } from './scene-render.ts'
 import { background } from './scene-sky.ts'
 
@@ -39,7 +39,7 @@ export function createScene(host:HTMLElement) {
       <button data-focus="local" title="Fit current trajectory">Local</button>
       <button data-focus="moons" title="Fit planet and moons">Moons</button>
       <button data-focus="system" title="Fit planetary system">System</button>
-      <button data-focus="station" title="Fit spacecraft and station" hidden>Station</button>
+      <button data-focus="station" title="Fit spacecraft and target" hidden>Target</button>
     </div>
     <div class="fp-controls">
       <span class="fp-hint"></span><button class="fp-both" hidden>Frame both</button>
@@ -56,15 +56,16 @@ export function createScene(host:HTMLElement) {
   const stationOffset=new T.Vector3(), target=new T.Vector3(), thrust=new T.Vector3()
   let view:View, catalog:Catalog, mode:Mode='flight', dirty=false
   let yaw=.29, tilt=0, zoom=1, frameStation=false, minTilt=0, maxTilt=0
-  let lastAssembly='',height=0, padHeight=0, padLongitude:number|undefined
+  let lastAssembly='', lastTarget='', height=0, padHeight=0, padLongitude:number|undefined
   let width=0, heightPx=0
   function drawFlight() {
-    const {flight:f,telemetry:t}=view, body=catalog.bodies[f.body], alt=Math.max(0,t.altitude)
+    const {flight:f,telemetry:t}=view, body=catalog.bodies[f.body], alt=Math.max(0,view.frontier?.weather.radar ?? t.altitude)
     const w=width,h=heightPx
     const active=f.stages.length, parachute=f.chute==='open'
-    const key=`${view.id}:${active}:${parachute}`
+    const arrays=view.frontier?.power.arrays==='tracking'
+    const key=`${view.id}:${active}:${parachute}:${arrays}:${f.env?.gear}:${f.env?.brake}:${f.env?.released}`
     if (key!==lastAssembly) {
-      const craft=vehicle(f,catalog)
+      const craft=vehicle(f,catalog,arrays)
       height=craft.height
       rocket.geometry.dispose();rocket.geometry=craft.geometry
       lastAssembly=key
@@ -91,19 +92,24 @@ export function createScene(host:HTMLElement) {
     const partner=view.station
     station.visible=!!partner && (partner.distance<1600 || frameStation)
     if (partner) {
-      if (!station.geometry.index) station.geometry=orbitalStation()
+      const kind=view.frontier?.fleet.probes.find(p=>p.id===partner.name)?.kind ?? 'station'
+      if (kind!==lastTarget) {
+        station.geometry.dispose()
+        station.geometry=kind==='station'?orbitalStation():satellite(kind)
+        lastTarget=kind
+      }
       stationOffset.set(...local(sub(partner.r,f.r)))
       station.position.copy(stationOffset);station.position.y+=height/2
       if (view.docked) station.position.addScaledVector(thrust,height*.5+4)
     }
     const tracking=!!partner && (frameStation || view.docked)
-    const size=height+(parachute?13:0)
+    const size=Math.max(height+(parachute?13:0),arrays?10*Math.max(h/w,1):0)
     target.set(0,height/2,0)
     if (parachute) target.addScaledVector(thrust,6.35)
     let framing=Math.max(size,5.5)
     if (tracking) {
       target.lerp(station.position,.5)
-      framing=Math.max(framing,partner.distance+27)
+      framing=Math.max(framing,partner.distance+(lastTarget==='station'?27:6))
     }
     const dip=Math.acos(body.radius/(body.radius+alt))
     const baseElevation=dip-.049-Math.min(.082,dip*.21)
@@ -117,6 +123,10 @@ export function createScene(host:HTMLElement) {
     camera.lookAt(target);camera.updateMatrixWorld()
     background(bg,w,h,camera,view,body,yaw,elevation,atRange)
     render.draw(camera,w,h,Math.min(devicePixelRatio,2))
+    if (view.frontier && !view.frontier.power.sunlight) {
+      hud.fillStyle='#07183866'
+      hud.fillRect(0,0,w,h)
+    }
     const origin=rocket.position.clone().project(camera), exhaust=rocket.position.clone().sub(thrust).project(camera)
     const x=(1+origin.x)*w/2, y=(1-origin.y)*h/2
     const px=h/(2*Math.tan(camera.fov*DEG/2)*Math.max(1,rocket.position.distanceTo(camera.position)))

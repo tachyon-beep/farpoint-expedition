@@ -1,12 +1,15 @@
 import { createFlight, telemetry } from '../sim/flight.ts'
+import { vehicleCost } from '../sim/contracts.ts'
 import type { Catalog, Design, StageSpec } from '../sim/types.ts'
 import { button, dialog, el, escape, input, integer, list, select, text } from './ui-instruments.ts'
 
-export function workshop(catalog: Catalog, start: (scenario: string, design: Design, assists: boolean, seed: number) => void) {
+export function workshop(catalog: Catalog, start: (scenario: string, design: Design, assists: boolean, seed: number, frontier: boolean) => void) {
   const form = el<HTMLFormElement>('configuration')
   const scenario = select('scenario'), preset = select('design'), custom = el<HTMLFieldSetElement>('custom'), stack = el('stack')
   const options = (values: Record<string, { name: string }>) => Object.entries(values).map(([id, value]) => `<option value="${escape(id)}">${escape(value.name)}</option>`).join('')
-  scenario.innerHTML = catalog.scenarios.map(s => `<option value="${escape(s.id)}">${escape(s.name)} · ${escape(s.start)}</option>`).join('')
+  scenario.innerHTML = ['Classic', 'Frontier'].map((label,i) => `<optgroup label="${label}">${catalog.scenarios.filter(s => !!s.frontier === !!i)
+    .map(s => `<option value="${escape(s.id)}">${escape(s.name)} · ${escape(s.start)}</option>`).join('')}</optgroup>`).join('')
+  const contract = () => catalog.scenarios.find(s => s.id === scenario.value)!
   preset.innerHTML = options(catalog.designs)
   const engineOptions = options(catalog.engines), tankOptions = options(catalog.tanks)
 
@@ -51,7 +54,10 @@ export function workshop(catalog: Catalog, start: (scenario: string, design: Des
       cards[i].querySelector('small')!.textContent = `${integer(e.thrust*s.engines/1000)} kN vacuum · ${e.isp} s Isp · ${integer(catalog.tanks[s.tank].capacity*s.tanks)} kg fuel`
     })
     const t = telemetry(createFlight(draft))
-    el('assembly').innerHTML = list([['Launch mass', `${integer(t.mass)} kg`], ['Haven pad TWR', t.twr.toFixed(2)], ['Vacuum Δv', `${integer(t.deltaV)} m/s`]])
+    const cost = vehicleCost(draft), budget = contract().budget
+    el('assembly').innerHTML = list([['Full mass', `${integer(t.mass)} kg`], ['Haven pad TWR', t.twr.toFixed(2)], ['Full vacuum Δv', `${integer(t.deltaV)} m/s`],
+      ['Cost (credits)', `${integer(cost)}${budget ? ` / ${integer(budget)}` : ''}`]])
+      + (budget && cost > budget ? '<p class="warning">Over the contract budget.</p>' : '')
       + (t.twr <= 1 ? '<p class="warning">Not enough thrust for a Haven launch.</p>' : '')
   }
 
@@ -62,7 +68,8 @@ export function workshop(catalog: Catalog, start: (scenario: string, design: Des
     summary()
   }
   function chooseScenario() {
-    const selected = catalog.scenarios[scenario.selectedIndex]
+    const selected = contract()
+    input('frontier').checked = input('frontier').disabled = !!selected.frontier
     text('scenario-info', selected.brief)
     preset.value = selected.design
     usePreset()
@@ -101,7 +108,7 @@ export function workshop(catalog: Catalog, start: (scenario: string, design: Des
   form.oninput = summary
   form.onsubmit = e => {
     e.preventDefault()
-    start(scenario.value, design(), input('assists').checked, input('seed').valueAsNumber)
+    start(scenario.value, design(), input('assists').checked, input('seed').valueAsNumber, input('frontier').checked)
   }
   return (id: string) => {
     form.reset()
