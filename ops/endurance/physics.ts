@@ -3,10 +3,11 @@ import { spin } from '../../sim/environment.ts'
 import { engines, event, mass, telemetry } from '../../sim/flight.ts'
 import { add, clamp, dot, G0, norm, scale, sub } from '../../sim/math.ts'
 import { panelPower } from '../../sim/operations.ts'
-import { bodies, coastLimit, elements, ephemeris, patch, propagate } from '../../sim/orbit.ts'
+import { bodies, bodyList, coastLimit, elements, ephemeris, patch, propagate } from '../../sim/orbit.ts'
+import { terrainLimit } from '../../sim/system.ts'
 import { advancePlant, plantDraw } from '../../sim/plant.ts'
 import { exposure, ION_EXHAUST, ION_NEWTONS_PER_WATT, makePrecision, patchedSky, perturbations, precisionSky } from '../../sim/precision.ts'
-import { coolingTime, engineFactor, finishRig, properties } from '../../sim/rig.ts'
+import { coolingTime, engineFactor, finishRig, properties, stepServices } from '../../sim/rig.ts'
 import { compose, fromBody, toBody, type Quaternion } from '../../sim/rotation.ts'
 import { loseCrew, provisions } from '../../sim/universe.ts'
 import type { Flight, State, Vec } from '../../sim/types.ts'
@@ -14,6 +15,7 @@ import { DAY, emit, stat, tick } from './core.ts'
 import { auxiliary, free } from './custody.ts'
 import type { Asset, Data, Setup, World } from './core.ts'
 import { battery, factor, ignition } from './reliability.ts'
+import { profile } from '../expedition/bridge.ts'
 
 // Persist the start of an uninterrupted Kepler arc. Repeatedly deriving a
 // new osculating ellipse at unrelated radio instants loses transfer accuracy.
@@ -38,10 +40,9 @@ const order=(a:Asset,b:Asset)=>a.id<b.id?-1:a.id>b.id?1:0
 const rank=(a:Asset)=>a.kind==='site'?0:a.kind==='station'?1:2
 const burning=(f:Flight)=>!!(f.controls.throttle && f.stages[0]?.fuel && engineFactor(f))
 const analytic=(f:Flight)=>f.status==='flying' && f.precision?.mode!=='perturbed' && !f.precision?.ionWatts && !burning(f)
-const floor=(f:Flight)=>Math.max(bodies[f.body].atmosphere,f.env||f.precision?.mode==='perturbed'?5100:0)
+const floor=(f:Flight)=>Math.max(bodies[f.body].atmosphere,f.env||f.precision?.mode==='perturbed'?terrainLimit(f.body):0)
 const same=(x:Vec,y:Vec)=>x[0]===y[0] && x[1]===y[1] && x[2]===y[2]
 const zero:Vec=[0,0,0]
-const system=Object.values(bodies)
 
 // The root is the actuator in use, or the fixed installation. Membership is
 // transitive. Only the root carries the rest of the assembly's mass.
@@ -164,7 +165,7 @@ function encounter(f:Flight) {
   const bound=(gap:number,speed:number,a:number)=>gap<=0?0:2*gap/(speed+Math.sqrt(speed*speed+2*a*gap))
   let dt=Math.min(bound(r/2,v,g),bound(r-b.radius-floor(f),v,g))
   if(b.parent) dt=Math.min(dt,bound(b.soi-r,v,g))
-  for(const c of system) if(c.parent===b.id) {
+  for(const c of bodyList()) if(c.parent===b.id) {
     const rail=ephemeris(c.id,f.t,f.precision)
     dt=Math.min(dt,bound(norm(sub(f.r,rail.r))-c.soi,norm(sub(f.v,rail.v)),g+4*b.mu/c.distance**2+2*c.mu/c.soi**2))
   }
@@ -174,7 +175,7 @@ function encounter(f:Flight) {
 // coastLimit has a 0.1 s minimum for the classic clock. Re-bracket the
 // actual change of frame in that final arc to the first representable tick.
 function keplerLimit(f:Flight) {
-  const h=coastLimit(f,f.env?5100:0)
+  const h=coastLimit(f,f.env?terrainLimit(f.body):0)
   if(h>.101) return h
   const crossed=(s:number)=>patch({...propagate(f,bodies[f.body].mu,s),t:f.t+s,body:f.body,precision:f.precision})
   if(!crossed(h)) return h
@@ -229,10 +230,11 @@ export function limit(w:World) {
       }
       if(p.reset && p.powered) dt=Math.min(dt,p.reset)
       if(p.work && p.powered) dt=Math.min(dt,p.work.left)
+      const shore=w.x?profile().shoreWatts(w,a):0
       if(power.outage) {
         const solar=factor(w,a,'solar')
-        if(solar && factor(w,a,'battery')) {
-          const surplus=panelPower(g,power).watts*solar-plantDraw(g,power,0)
+        if((solar||shore) && factor(w,a,'battery')) {
+          const surplus=panelPower(g,power).watts*solar+shore-plantDraw(g,power,0)
           dt=Math.min(dt,sunlightLimit(a))
           if(surplus>0 && power.capacity>0) dt=Math.min(dt,Math.max(.01,(Math.min(.5,power.capacity)-power.charge)*3600/surplus))
         }
@@ -240,7 +242,7 @@ export function limit(w:World) {
         const draw=plantDraw(g,power,g.precision?.ionWatts??0)
         const reserve=power.charge*3600/(draw+(p.occupants?180:0))
         if(reserve<900) {
-          const net=draw-panelPower(g,power).watts*factor(w,a,'solar')
+          const net=draw-panelPower(g,power).watts*factor(w,a,'solar')-shore
           dt=Math.min(dt,sunlightLimit(a),net>0?power.charge*3600/net:Infinity)
         } else dt=Math.min(dt,reserve)
       }
@@ -309,14 +311,15 @@ interface Notice { id:string; time:number; tag:string; data:Data }
 function note(w:World,queue:Notice[],a:Asset,tag:string,data:Data) {
   queue.push({id:a.id,time:tick(a.flight.t-w.epoch),tag,data})
 }
-interface PlantRate { solar:number; radiator:number; filter:number; battery:number; discharge:number; trips:number }
+interface PlantRate { solar:number; shore:number; radiator:number; filter:number; battery:number; discharge:number; trips:number }
 function ratings(w:World,a:Asset):PlantRate {
   const pack=w.physics.packs[a.id]
   // A real, independently exchanged pack changes nominal storage, not the
   // permanent calendar/cycle degradation of the remaining cells.
   if(pack.usable>0) pack.nominal*=a.power.capacity/pack.usable
   else pack.nominal+=a.power.capacity
-  return {solar:factor(w,a,'solar'),radiator:factor(w,a,'radiator'),filter:factor(w,a,'filter'),
+  if(a.flight.rig?.hull)pack.nominal=300+1200*a.flight.rig.hull.batteries
+  return {solar:factor(w,a,'solar'),shore:w.x?profile().shoreWatts(w,a):0,radiator:factor(w,a,'radiator'),filter:factor(w,a,'filter'),
     battery:factor(w,a,'battery'),discharge:0,trips:0}
 }
 
@@ -330,13 +333,14 @@ function powerStep(w:World,a:Asset,rate:PlantRate,dt:number,log:Notice[]) {
   prec.ionEnergy=0
   // Substeps are bounded at both limbs before flight. The midpoint sample
   // cannot average away a discharge by using sunlight after an eclipse.
-  const panel=panelPower(f,power,dt<1?sub(f.r,scale(f.v,dt/2)):position(f,-dt/2),f.t-dt/2)
-  const generated=panel.watts*rate.solar, draw=plantDraw(f,power,ion), before=power.charge
+  const panel=panelPower(f,power,dt<1&&(!w.x||f.status==='flying')?sub(f.r,scale(f.v,dt/2)):position(f,-dt/2),f.t-dt/2)
+  const generated=panel.watts*rate.solar+rate.shore, draw=plantDraw(f,power,ion), before=power.charge
   const outage=power.outage, priorBoots=p.boots,tripped=p.tripped
   if(panel.shadow>0) power.eclipseSeconds+=dt
   const delta=(generated-draw)*dt/3600, discharge=Math.min(before,Math.max(0,-delta))
   const charge=clamp(before+delta,0,power.capacity)
   const delivered=Math.min(draw,generated+before*3600/dt)
+  if(f.rig?.hull)stepServices(f,dt,draw,delivered)
   rate.discharge+=discharge
   // A crossing is the *end* of the powered interval. Settle work, pumps
   // and metabolism on the old supply before shedding loads at its endpoint.
@@ -392,8 +396,8 @@ function serviceSpan(a:Asset,rate:PlantRate,remaining:number) {
     const rt=8.314*p.cabinK/(3*p.occupants)
     if(Math.abs(p.oxygen*rt/.032-14000)<15 || Math.abs(p.co2*rt/.044-2000)<3) dt=Math.min(dt,.05)
   }
-  if(power.outage && rate.battery && rate.solar) {
-    const surplus=panelPower(f,power).watts*rate.solar-plantDraw(f,power,0)
+  if(power.outage && rate.battery && (rate.solar||rate.shore)) {
+    const surplus=panelPower(f,power).watts*rate.solar+rate.shore-plantDraw(f,power,0)
     if(surplus>0) dt=Math.min(dt,Math.max(.01,(Math.min(.5,power.capacity)-power.charge)*3600/surplus))
   }
   if(dt>1) dt=daylight(f,dt)

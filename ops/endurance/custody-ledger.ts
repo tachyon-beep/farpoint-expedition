@@ -1,4 +1,5 @@
 import { mass } from '../../sim/flight.ts'
+import { syncTanks } from '../../sim/hardware.ts'
 import { plantMass } from '../../sim/plant.ts'
 import { seats, storesMass } from '../../sim/program.ts'
 import { emit, fail, stat, type Amounts, type Asset, type Setup, type World } from './core.ts'
@@ -25,7 +26,11 @@ export function validate(r:string,n:number,zero=false) {
 }
 // One mixture per compatible store. Fresh mass is eligible for one delivery,
 // at a different installation from its origin. Locality survives that credit.
-interface Share {mg:number;local:number;fresh:number;freshLocal:number}
+interface Share {
+  mg:number;local:number;fresh:number;freshLocal:number
+  // Extracted off-world during the charter's unattended and isolated periods.
+  unattended?:number;isolated?:number
+}
 interface Mixture {mg:number;origins:Record<string,Share>}
 interface Item {
   serial:string;source:string;batch:string;origin:string;condition:'usable';available:number;sample?:string
@@ -68,7 +73,7 @@ export function quantity(a:Asset,r:string):number {
   return lot?(lot.mg+lot.residual)/(MG*unit):0
 }
 function stores(a:Asset) {return storesMass(a.ship,a.samples)+a.stock.looseMg/MG}
-function weigh(w:World,a:Asset) {
+export function weigh(w:World,a:Asset) {
   if(a.flight.rig) a.flight.rig.cargo=stores(a)+plantMass(a.flight)+a.stock.held
   if(!a.links.length) return
   // The assembly root already represents each attached member once. A
@@ -92,7 +97,9 @@ export function cargo(a:Asset) {
 function space(a:Asset,r:string) {
   const s=a.stock
   if(!tank(a,r)) return s.capacity-cargo(a)-s.encumbered
-  const cap=r==='fuel'?stages(a,'capacity'):seats(a.flight)*(r==='water'?14:4)
+  const build=a.flight.design.build as {oxygenKg?:number;waterKg?:number}|undefined
+  const extra=r==='water'?build?.waterKg:r==='oxygen'?build?.oxygenKg:0
+  const cap=r==='fuel'?stages(a,'capacity'):seats(a.flight)*(r==='water'?14:4)+(extra??0)
   return cap-quantity(a,r)
 }
 export function room(a:Asset,r:string):number {
@@ -137,13 +144,16 @@ function writePhysical(a:Asset,r:string,n:number,deltaMg:number,items:Item[]|und
         stage.fuel+=d;change-=d
         if(!change) break
       }
+      if(a.flight.rig?.hull)syncTanks(a.flight)
     }
   }
 }
-function add(origins:Record<string,Share>,id:string,mg:number,local:number,fresh:number,freshLocal:number) {
+function add(origins:Record<string,Share>,id:string,mg:number,local:number,fresh:number,freshLocal:number,unattended=0,isolated=0) {
   const part=origins[id]
   if(!part) origins[id]={mg,local,fresh,freshLocal}
   else {part.mg+=mg;part.local+=local;part.fresh+=fresh;part.freshLocal+=freshLocal}
+  if(unattended) origins[id].unattended=(part?.unattended??0)+unattended
+  if(isolated) origins[id].isolated=(part?.isolated??0)+isolated
 }
 // Withdraw the same fraction of every origin and credit class. Only the
 // physical mass is quantized: rounding origin shares would allow selection by
@@ -153,9 +163,14 @@ function split(from:Record<string,Share>,fraction:number,to?:Record<string,Share
   for(const id in from) {
     const part=from[id], n=part.local*fraction
     local+=n
-    if(to) add(to,id,part.mg*fraction,n,part.fresh*fraction,part.freshLocal*fraction)
+    if(to) add(to,id,part.mg*fraction,n,part.fresh*fraction,part.freshLocal*fraction,
+      (part.unattended??0)*fraction,(part.isolated??0)*fraction)
     if(fraction===1) delete from[id]
-    else {part.mg*=1-fraction;part.local-=n;part.fresh*=1-fraction;part.freshLocal*=1-fraction}
+    else {
+      part.mg*=1-fraction;part.local-=n;part.fresh*=1-fraction;part.freshLocal*=1-fraction
+      if(part.unattended) part.unattended*=1-fraction
+      if(part.isolated) part.isolated*=1-fraction
+    }
   }
   return local
 }
@@ -183,6 +198,18 @@ function settle(w:World,a:Asset,r:string,lot:Lot,mg:number,localMg:number,reason
 interface Parcel extends Mixture {items?:Item[]}
 function remove(w:World,a:Asset,r:string,n:number,reason:string,output?:Parcel,physical=false) {
   const lot=a.stock.lots[r], prior=lot.mg+lot.residual, mg=Math.min(prior,n*kg(r)*MG)
+  if(w.x&&reason==='life'&&r==='water') {
+    const phase=w.x.isolated?'isolated':'unattended'
+    // A settlement of elapsed consumption at T belongs to the interval ending
+    // at T. The common calendar splits exactly at both charter boundaries.
+    if(w.x.isolated||w.now>900*86400) {
+      let renewed=0
+      for(const id in lot.origins) renewed+=lot.origins[id][phase]??0
+      const key=`${a.id}:${phase}:`
+      w.checks[key+'water']=(w.checks[key+'water']??0)+mg/MG
+      w.checks[key+'renewed']=(w.checks[key+'renewed']??0)+renewed*(mg/prior)/MG
+    }
+  }
   let part=0
   if(lot.items) {
     // Whole pieces are FIFO, never blended with the next serial on the rack.
@@ -190,8 +217,8 @@ function remove(w:World,a:Asset,r:string,n:number,reason:string,output?:Parcel,p
     for(const item of moved) for(const id in item.lineage) {
       const p=item.lineage[id]
       part+=p.local
-      if(output) add(output.origins,id,p.mg,p.local,p.fresh,p.freshLocal)
-      add(lot.origins,id,-p.mg,-p.local,-p.fresh,-p.freshLocal)
+      if(output) add(output.origins,id,p.mg,p.local,p.fresh,p.freshLocal,p.unattended,p.isolated)
+      add(lot.origins,id,-p.mg,-p.local,-p.fresh,-p.freshLocal,-(p.unattended??0),-(p.isolated??0))
       if(lot.origins[id].mg<1e-7) delete lot.origins[id]
     }
     if(output&&'items' in output) output.items=moved
@@ -211,7 +238,7 @@ function receive(w:World,a:Asset,r:string,n:number,source:string,fraction:number
     for(const id in parcel.origins) {
       const p=parcel.origins[id]
       if(a.kind!=='ship'&&id!==a.id) {fresh+=p.fresh;freshLocal+=p.freshLocal;p.fresh=p.freshLocal=0}
-      add(lot.origins,id,p.mg,p.local,p.fresh,p.freshLocal);localMg+=p.local
+      add(lot.origins,id,p.mg,p.local,p.fresh,p.freshLocal,p.unattended,p.isolated);localMg+=p.local
     }
     if(fresh) {
       s.received.kg+=fresh/MG;s.received.local+=freshLocal/MG
@@ -236,7 +263,19 @@ function receive(w:World,a:Asset,r:string,n:number,source:string,fraction:number
       const rest=mg-used, localMgPart=rest*fraction
       // Breathing and recycling are internal flows, never new freight.
       const fresh=source==='metabolism'||source==='recycling'?0:rest
-      add(incoming,a.id,rest,localMgPart,fresh,fresh*fraction);localMg+=localMgPart
+      // The deposit was actually debited at *start*, not batch completion.
+      // This excludes old ice, conversion, scrap and recycling across a cutoff.
+      if(w.x&&localMgPart&&a.flight.body!=='haven'&&(r==='ice'||r==='ore')&&source.startsWith('work:')) {
+        const job=w.industry.jobs.find(j=>j.id===source.slice(5)&&j.asset===a.id&&j.batch===batch)
+        const start=job?.started??-1
+        if(job?.recipe==='mine_'+r&&start>=900*86400) {
+          const phase=w.x.isolated&&start>=1000*86400?'isolated':'unattended'
+          const key=`${a.id}:${phase}:extracted:${r}`
+          w.checks[key]=(w.checks[key]??0)+localMgPart/MG
+          add(incoming,a.id,rest,localMgPart,fresh,fresh*fraction,phase==='unattended'?localMgPart:0,phase==='isolated'?localMgPart:0)
+        } else add(incoming,a.id,rest,localMgPart,fresh,fresh*fraction)
+      } else add(incoming,a.id,rest,localMgPart,fresh,fresh*fraction)
+      localMg+=localMgPart
     }
   }
   if(catalog[r].unit==='each') {
@@ -250,14 +289,14 @@ function receive(w:World,a:Asset,r:string,n:number,source:string,fraction:number
       const run=batch??`${a.id}:${source}:${s.serial+1}`
       for(const id in incoming) {
         const p=incoming[id]
-        add(lot.origins,id,p.mg,p.local,p.fresh,p.freshLocal)
+        add(lot.origins,id,p.mg,p.local,p.fresh,p.freshLocal,p.unattended,p.isolated)
       }
       for(let i=0;i<n;i++) {
         const serial=`${a.id}:${++s.serial}`
         const lineage:Record<string,Share>={}
         for(const id in incoming) {
           const p=incoming[id]
-          add(lineage,id,p.mg/n,p.local/n,p.fresh/n,p.freshLocal/n)
+          add(lineage,id,p.mg/n,p.local/n,p.fresh/n,p.freshLocal/n,(p.unattended??0)/n,(p.isolated??0)/n)
         }
         const item:Item={serial,batch:run,source,origin:a.id,available:w.now,condition:'usable',lineage}
         if(r==='sample') item.sample=a.samples[items.length]??serial
@@ -286,6 +325,17 @@ export function move(w:World,a:Asset,b:Asset,r:string,n:number) {
   receive(w,b,r,n,'transfer:'+a.id,fraction,undefined,parcel)
   weigh(w,a);weigh(w,b)
   return fraction
+}
+/** Unload a sealed bulk consignment withdrawn through custody.take into a
+ * batch. Keep its origin and exhaust first-use credit as for a local line. */
+export function acceptFreight(w:World,a:Asset,r:string,id:string,parcel:Mixture) {
+  if(!w.x||a.status!=='operational'||a.stock.lost||catalog[r].unit!=='kg'||!parcel.mg||parcel.mg/MG>room(a,r)+1e-9)
+    fail('FREIGHT','No compatible receiving store')
+  const before=a.stock.received.kg
+  receive(w,a,r,parcel.mg/MG,'freight:'+id,0,undefined,parcel)
+  parcel.mg=0;parcel.origins={}
+  weigh(w,a)
+  return a.stock.received.kg-before
 }
 export function setup(w:World,a:Asset,config:Setup) {
   const s=a.stock, ship=a.kind==='ship'

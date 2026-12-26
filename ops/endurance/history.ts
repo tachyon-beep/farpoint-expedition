@@ -26,12 +26,21 @@ export const historyTables=`
   CREATE INDEX IF NOT EXISTS endurance_previous ON endurance_events(id,asset,seq) WHERE hour IS NOT NULL;
   CREATE TABLE IF NOT EXISTS endurance_pins(id TEXT NOT NULL,seq INTEGER NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(id,seq));`
 
+// Only SQL templates pass through here, never values from a request or a record.
+// Endurance's existing schema (including every index name) stays byte-for-byte.
+export function campaignSQL(versions:World['versions'],sql:string) {
+  return versions.world==='endurance/1'?sql:sql.replaceAll('endurance_','expedition_')
+}
+function prepare(db:DatabaseSync,w:World,sql:string) {
+  return db.prepare(campaignSQL(w.versions,sql))
+}
+
 // Archive evidence once, independently of the rolling participant projection. A late
 // packet belongs to its measurement hour but only exists from its receipt revision.
 export function appendEvents(db:DatabaseSync,w:World,encoded:string[],pinCount:number) {
   if(w.events.length) {
-    const insert=db.prepare('INSERT INTO endurance_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    const previous=db.prepare('SELECT event FROM endurance_events WHERE id=? AND asset=? AND hour IS NOT NULL ORDER BY seq DESC LIMIT 1')
+    const insert=prepare(db,w,'INSERT INTO endurance_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    const previous=prepare(db,w,'SELECT event FROM endurance_events WHERE id=? AND asset=? AND hour IS NOT NULL ORDER BY seq DESC LIMIT 1')
     const last=new Map<string,number>()
     let ordinal=w.seq+w.privateSeq-w.events.length
     for(const [i,e] of w.events.entries()) {
@@ -52,7 +61,7 @@ export function appendEvents(db:DatabaseSync,w:World,encoded:string[],pinCount:n
     }
   }
   if(w.pinned.length>pinCount) {
-    const pin=db.prepare('INSERT OR IGNORE INTO endurance_pins VALUES(?,?,?)')
+    const pin=prepare(db,w,'INSERT OR IGNORE INTO endurance_pins VALUES(?,?,?)')
     for(let i=pinCount;i<w.pinned.length;i++) pin.run(w.id,w.pinned[i],w.revision)
   }
 }
@@ -66,13 +75,13 @@ const expired=(w:World)=>w.now-(w.options.retention??7*DAY)
 // Sensor facts generated in this transition may be pinned before the outbox drains.
 export function checkEvidence(db:DatabaseSync,w:World,refs:unknown,automatic=false) {
   if(!Array.isArray(refs)||!refs.length) return
-  const lookup=db.prepare('SELECT event FROM endurance_events WHERE id=? AND private=0 AND seq=? AND revision<=?')
+  const lookup=prepare(db,w,'SELECT event FROM endurance_events WHERE id=? AND private=0 AND seq=? AND revision<=?')
   for(const seq of refs) {
     if(!Number.isSafeInteger(seq)) fail('EVIDENCE','Unknown or unavailable team evidence')
     const row=lookup.get(w.id,seq,w.revision)
     const e:Event|undefined=row?JSON.parse(String(row.event)):w.events.find(e=>!e.private&&e.seq===seq)
     if(!e||e.actor||e.role) fail('EVIDENCE','Unknown or unavailable team evidence')
-    if(!automatic&&routine(e)&&e.time<expired(w)&&!db.prepare('SELECT 1 FROM endurance_pins WHERE id=? AND seq=? AND revision<=?').get(w.id,seq,w.revision))
+    if(!automatic&&routine(e)&&e.time<expired(w)&&!prepare(db,w,'SELECT 1 FROM endurance_pins WHERE id=? AND seq=? AND revision<=?').get(w.id,seq,w.revision))
       fail('EVIDENCE_EXPIRED','Raw telemetry expired; cite a retained measurement, not an aggregate')
   }
 }
@@ -81,7 +90,7 @@ interface Channel {unit:string;count:number;first:number;last:number;min:number;
 const units:Record<string,string>={charge:'Wh',capacity:'Wh',fuel:'kg',mass:'kg',altitude:'m',speed:'m/s',r:'m',v:'m/s',
   condition:'fraction',inventory:'kg',free:'kg',floors:'kg',reserved:'kg',rates:'kg/day',dropped:'packets',thermal:'K'}
 function aggregate(db:DatabaseSync,w:World,e:Event,hour:number,filter:HistoryOptions):Event {
-  const rows=db.prepare(`SELECT event,previous,cadence FROM endurance_events e WHERE id=? AND asset=? AND hour=?
+  const rows=prepare(db,w,`SELECT event,previous,cadence FROM endurance_events e WHERE id=? AND asset=? AND hour=?
     AND revision<=? AND time<? AND time>=? AND seq>? AND seq<=?
     AND NOT EXISTS (SELECT 1 FROM endurance_pins p WHERE p.id=e.id AND p.seq=e.seq AND p.revision<=?)
     ORDER BY seq`).iterate(w.id,e.asset!,hour,w.revision,expired(w),filter.from??0,filter.after??0,e.seq,w.revision)
@@ -151,7 +160,7 @@ export function page(db:DatabaseSync,id:string,secret:string,who:Access|null,opt
       AND NOT EXISTS (SELECT 1 FROM endurance_pins p WHERE p.id=n.id AND p.seq=n.seq AND p.revision<=?)))`)
     args.push(expired(w),w.revision,w.revision,expired(w),filter.to??w.now,w.revision)
   }
-  const rows=db.prepare(`SELECT ${pos} AS position,event,hour FROM endurance_events e WHERE ${terms.join(' AND ')}
+  const rows=prepare(db,w,`SELECT ${pos} AS position,event,hour FROM endurance_events e WHERE ${terms.join(' AND ')}
     ORDER BY ${pos} ${filter.reverse?'DESC':'ASC'}`).iterate(...args)
   const result:Page={id,revision:w.revision,time:w.now,events:[],more:false}
   let position=0

@@ -13,6 +13,7 @@ import * as industry from './industry.ts'
 import * as reliability from './reliability.ts'
 import * as strategy from './strategy.ts'
 import * as transport from './transport.ts'
+import { interlock, profile } from '../expedition/bridge.ts'
 
 export const timing=z.strictObject({at:z.number().min(0).max(LIMIT).optional(),expires:z.number().min(0).max(LIMIT).optional(),priority:z.int().min(0).max(9).optional()})
 export function sample(w:World,a:Asset,truth=false):Snapshot {
@@ -21,13 +22,13 @@ export function sample(w:World,a:Asset,truth=false):Snapshot {
   const r=f.r.map(noise),v=f.v.map((x,i)=>noise(x,i+3)),inventory=custody.snapshot(w,a)
   return {id:a.id,name:a.name,kind:a.kind,body:f.body,status:a.status==='operational'?f.status:a.status,
     measuredAt:w.now,receivedAt:w.now,seq:0,r,v,charge:a.power.charge,capacity:a.power.capacity,outage:a.power.outage,
-    crew:[...a.ship.crew],lost:[...a.ship.lost],seats:seats(f),links:[...a.links],modules:[...a.modules],...inventory,
+    crew:[...a.ship.crew],lost:[...a.ship.lost],seats:w.x?profile().labor.capacity(a):seats(f),links:[...a.links],modules:[...a.modules],...inventory,
     condition:reliability.condition(w,a),rates:{},mass:mass(f)-f.rig!.attached,fuel:inventory.inventory.fuel??0,
     mode:f.precision!.mode,altitude:Math.hypot(...r)-bodies[f.body].radius,speed:Math.hypot(...v),
     accuracy:{position:.2*accuracy,velocity:.0002*accuracy},lat:a.lat,lon:a.lon,controls:{...f.controls},
     engines:f.stages.map((s,i)=>({type:s.engine,count:s.engines,capacity:s.capacity,fuel:s.fuel,starts:p.startsLeft[f.design.stages.length-f.stages.length+i]})),
     thermal:{cabin:p.cabinK,computer:p.computerK},suspended:a.suspended,dropped:c.dropped,
-    service:strategy.snapshot(w,a),facility:a.kind==='ship'?undefined:industry.snapshot(w,a),
+    ...(w.x?profile().sample(w,a):{service:strategy.snapshot(w,a)}),facility:a.kind==='ship'?undefined:industry.snapshot(w,a),
     guidance:c.guide?{status:c.guide.status,pc:c.guide.pc,cycles:c.guide.cycles}:null}
 }
 function receive(w:World,s:Signal) {
@@ -41,12 +42,17 @@ function receive(w:World,s:Signal) {
       if(prior.inventory[k]!==undefined&&prior.inventory[k]!==v)frame.rates[k]=(prior.inventory[k]-v)*DAY/(frame.measuredAt-prior.measuredAt)
     }
     if(!w.seen[id]||frame.measuredAt>=w.seen[id].measuredAt)w.seen[id]=frame
+    if(w.x)profile().receive(w,s,seq)
     stat(w,'packets');return
   }
   if(tag==='receipt') {
     const o=w.orders[Number(String(data.order).slice(1))-1]
-    if(o){o.state=String(data.state);o.result={...data,receivedAt:w.now,seq}}
+    if(o){
+      o.state=String(data.state)
+      if(!w.x||o.state!=='received')o.result={...data,receivedAt:w.now,seq}
+    }
   }
+  if(w.x){profile().receive(w,s,seq);return}
   if(tag==='science'&&strategy.receive(w,id,data)){
     stat(w,'science');if(data.study==='season')stat(w,'combinedScience')
   }
@@ -55,7 +61,16 @@ function receive(w:World,s:Signal) {
   transport.received(w,id,tag,data)
 }
 export function genesis(w:World) {
-  for(const a of Object.values(w.assets))receive(w,{asset:a.id,tag:'telemetry',data:sample(w,a),measuredAt:0})
+  for(const a of Object.values(w.assets)){
+    if(w.x&&!a.ground&&!(w.x.situation.initialContacts as string[]|undefined)?.includes(a.id))continue
+    const data=sample(w,a)
+    if(w.x&&!a.ground){
+      data.r=data.r.map(x=>Math.round(x/1000)*1000);data.v=data.v.map(x=>Math.round(x/10)*10)
+      data.speed=norm(data.v as [number,number,number]);data.altitude=Math.round(data.altitude/1000)*1000
+      data.accuracy={position:501,velocity:5.001,altitude:501}
+    }
+    receive(w,{asset:a.id,tag:'telemetry',data,measuredAt:0})
+  }
 }
 function path(w:World,a:Asset) {
   if(a.ground)return {up:true,down:true,delay:0,bps:Infinity}
@@ -70,7 +85,9 @@ function path(w:World,a:Asset) {
 }
 function ack(w:World,o:Order,state:string,result:Data={}) {
   if(state!=='received')o.phase='done'
-  emit(w,o.asset,'receipt',{order:o.id,tool:o.tool,state,result,executed:w.now})
+  const data={order:o.id,tool:o.tool,state,result,executed:w.now}
+  if(w.x&&asset(w,o.asset).ground)receive(w,{asset:o.asset,tag:'receipt',data,measuredAt:w.now})
+  else emit(w,o.asset,'receipt',data)
 }
 const terminal=(o:Order)=>['confirmed','rejected','expired','cancelled'].includes(o.state)
 export function publicOrder(o:Order) {
@@ -81,8 +98,12 @@ export function submit(w:World,who:Access,t:Tool,p:Data,when:z.infer<typeof timi
   if(!Object.hasOwn(w.seen,id))fail('ADDRESS','Unknown telemetry address')
   const expires=tick(Math.min(when.expires??w.horizon+1,g.until)),at=tick(when.at??w.now)
   if(at<w.now||at>=expires)fail('EXPIRED','Order requires a nonempty validity interval within the grant')
-  if(asset(w,id).ground&&at===w.now)return executeTool(t,w,who,p)
+  if(asset(w,id).ground&&at===w.now){
+    if(w.x)interlock(w,t.name,p)
+    return executeTool(t,w,who,p)
+  }
   const order:Order={id:'o'+(w.orders.length+1),asset:id,auth:{...g},tool:t.name,args:p,created:w.now,at,expires,priority:when.priority??5,state:'queued',phase:'queue'}
+  if(w.x)profile().beginOrder(w,order)
   w.orders.push(order);log(w,'intent',publicOrder(order))
   return {order:order.id,state:order.state,expires}
 }
@@ -94,7 +115,10 @@ export const tools=[
   tool('cancel_transmission','Withdraw unsent intent, otherwise transmit a competing cancellation. A completed physical operation cannot be undone.',z.strictObject({order:name}),[],(w,who,p)=>{
     const o=w.orders.find(o=>o.id===p.order)
     if(!o||o.auth.role!==who.role&&!['director','solo'].includes(who.role)||terminal(o))fail('ORDER','No cancellable intent in scope')
-    if(o.state==='queued'){o.state='cancelled';o.phase='done';log(w,'withdrawn',{order:o.id});return {order:o.id,state:o.state}}
+    if(o.state==='queued'){
+      if(w.x)profile().finance.cancelOrder(w,o)
+      o.state='cancelled';o.phase='done';log(w,'withdrawn',{order:o.id});return {order:o.id,state:o.state}
+    }
     return submit(w,who,cancel,{asset:o.asset,order:o.id},{priority:9})
   })]
 const cancel=tool('withdraw','Cancel onboard pending command.',z.strictObject({asset:name,order:name}),[],(w,_,p)=>{
@@ -132,7 +156,10 @@ export function arrivals(w:World) {
   w.signals.length=left
   for(const o of w.orders) {
     if(o.phase==='done')continue
-    if(o.phase==='queue'&&o.expires<=w.now){o.phase='done';o.state='expired';log(w,'expired',{order:o.id});continue}
+    if(o.phase==='queue'&&o.expires<=w.now){
+      if(w.x)profile().finance.cancelOrder(w,o)
+      o.phase='done';o.state='expired';log(w,'expired',{order:o.id});continue
+    }
     if(o.phase==='air'&&o.arrival!<=w.now){
       if(!path(w,asset(w,o.asset))?.up){o.phase='done';log(w,'no_reception',{order:o.id},{private:true});continue}
       o.phase='onboard'
@@ -149,10 +176,16 @@ export function dispatch(w:World,registry:Map<string,Tool>) {
     try {
       const a=asset(w,o.asset)
       if(a.status!=='operational'||a.suspended&&o.tool!=='suspend'&&o.tool!=='flight_command')fail('HOLD','Unavailable actuator')
+      if(w.x){
+        interlock(w,t.name,o.args)
+        profile().finance.startOrder(w,o)
+      }
       ack(w,o,'confirmed',executeTool(t,w,o.auth,o.args))
     } catch(e) {
       if(!(e instanceof Error)||e instanceof TypeError||e instanceof ReferenceError||e instanceof RangeError)throw e
       ack(w,o,'rejected',{reason:e.message.slice(0,320),code:e instanceof Rejection?e.code:'HARDWARE'})
+    } finally {
+      if(w.x)profile().finance.endOrder(w)
     }
   }
   return due.length
@@ -172,6 +205,10 @@ export function transmit(w:World) {
     if(a.ground)receive(w,packet);else w.signals.push(packet)
   }
   for(const o of w.orders.filter(o=>o.phase==='queue').sort(priority)) {
+    if(w.x&&w.autonomous){
+      profile().finance.cancelOrder(w,o)
+      o.state='cancelled';o.phase='done';log(w,'unsent',{order:o.id,reason:'cutoff'});continue
+    }
     const a=asset(w,o.asset),c=a.computer
     if(c.rxFree>w.now||c.nextListen>w.now)continue
     const link=path(w,a)

@@ -1,4 +1,5 @@
 import { add, cross, DEG, dot, norm, scale, sub } from './math.ts'
+import { currentSystem } from './system.ts'
 import type { Precision } from './precision.ts'
 import type { Body, Flight, Orbit, State, Vec } from './types.ts'
 
@@ -26,7 +27,7 @@ function satellite(parent: Body, id: string, name: string, color: string, radius
 const haven = satellite(star, 'haven', 'Haven', '#57bce7', 800000, 6.28e12, 14.8e9, 0, 0, 28800, 80000, 1.225, 8000)
 const vesper = satellite(star, 'vesper', 'Vesper', '#c38bda', 710000, 4.6e12, 21.7e9, 61, 0, 58600, 120000, 3.1, 11900)
 const brume = satellite(star, 'brume', 'Brume', '#6c92d8', 5200000, 3.2e14, 42e9, 242, 1.2, 21600, 420000, 12, 36000)
-const system = [
+const historical = [
   star,
   satellite(star, 'kiln', 'Kiln', '#de7950', 430000, 1.35e12, 8.1e9, 292, 3.5, 114000),
   haven,
@@ -39,8 +40,21 @@ const system = [
   satellite(brume, 'talus', 'Talus', '#e0ba65', 280000, 1.75e11, 272e6, 342, 8.2),
   satellite(star, 'rime', 'Rime', '#d4e8f1', 365000, 7.4e11, 65e9, 165, 7.1, 44000),
 ]
-export const bodies: Record<string, Body> = Object.fromEntries(system.map(b => [b.id, b]))
-const children: Record<string, Body[]> = Object.fromEntries(system.map(b => [b.id, system.filter(c => c.parent === b.id)]))
+const fixed: Record<string, Body> = Object.freeze(Object.fromEntries(historical.map(b => [b.id, Object.freeze(b)])))
+const catalogue = () => currentSystem()?.bodies ?? fixed
+// Existing consumers index by id. Keep the map as an invocation-local view,
+// including enumeration and own-property checks; never exchange its contents.
+export const bodies: Record<string, Body> = new Proxy({}, {
+  get: (_, key) => Reflect.get(catalogue(), key),
+  has: (_, key) => Reflect.has(catalogue(), key),
+  ownKeys: () => Object.keys(catalogue()),
+  getOwnPropertyDescriptor: (_, key) => {
+    const d = Object.getOwnPropertyDescriptor(catalogue(), key)
+    if (d) return {...d, configurable:true}
+  },
+  set: () => false, deleteProperty: () => false, defineProperty: () => false,
+  preventExtensions: () => false, setPrototypeOf: () => false,
+})
 
 // Restricted elliptic system. The catalogue distance and phase are the
 // semimajor axis and initial mean longitude. All inclinations refer to +Z;
@@ -54,12 +68,8 @@ const rails = [
   ['talus', .098, 9.4, 5, 46], ['rime', .212, 14, 95, 240],
 ] as const
 
-function systemMu(b: Body): number {
-  return b.mu + children[b.id].reduce((sum, c) => sum + c.mu, 0)
-}
-
-const ellipses = rails.map(([id, e, inclination, node, peri]) => {
-  const b = bodies[id], a = b.distance, mu = bodies[b.parent!].mu + systemMu(b)
+function ellipse(b: Body, mu: number, e: number, inclination: number, node: number, peri: number) {
+  const { id, distance:a } = b
   const ci = Math.cos(inclination * DEG), si = Math.sin(inclination * DEG)
   const cn = Math.cos(node * DEG), sn = Math.sin(node * DEG)
   const axis = (angle: number): Vec => {
@@ -68,16 +78,55 @@ const ellipses = rails.map(([id, e, inclination, node, peri]) => {
   }
   return { id, a, mu, e, mean: (b.phase - peri - node)*DEG, rate: Math.sqrt(mu/a**3),
     p: axis(peri), q: scale(axis(peri+90), Math.sqrt(1-e*e)) }
-})
+}
 
 interface Rail extends State { a: Vec }
-let epoch = NaN
-let snapshot: Record<string, Rail>
+interface RailModel {
+  list: readonly Body[]
+  children: Record<string,Body[]>
+  planets: Body[]
+  ellipses: {id:string;a:number;mu:number;e:number;mean:number;rate:number;p:Vec;q:Vec}[]
+  systemMu: (b: Body) => number
+  epoch: number
+  snapshot: Record<string,Rail>
+}
+function compile(): RailModel {
+  const system = currentSystem(), map = system?.bodies ?? fixed
+  // Persisted maps may have had their object keys sorted by a serializer.
+  // Reconstruct parent-first order explicitly, with a stable force sum.
+  const list = Object.values(map)
+  if (system) {
+    const depth = (b: Body) => !b.parent ? 0 : b.parent==='sol' ? 1 : 2
+    list.sort((a,b) => depth(a)-depth(b) || (a.id<b.id?-1:a.id>b.id?1:0))
+  }
+  const children: Record<string, Body[]> = Object.fromEntries(list.map(b => [b.id, list.filter(c => c.parent === b.id)]))
+  const systemMu = (b: Body) => b.mu + children[b.id].reduce((sum, c) => sum+c.mu, 0)
+  const planets = list.filter(b => b.parent && children[b.id].length)
+  const ellipses = system ? list.filter(b => b.parent).map(b => {
+    const f = system.fields[b.id]
+    return ellipse(b,map[b.parent!].mu+systemMu(b),f.eccentricity,b.inclination,f.node,f.peri)
+  }) : rails.map(([id,e,i,node,peri]) => {
+    const b = map[id]
+    return ellipse(b,map[b.parent!].mu+systemMu(b),e,i,node,peri)
+  })
+  return { list:Object.freeze(list), children, planets, ellipses, systemMu, epoch:NaN, snapshot:{} }
+}
+const catalogues = new WeakMap<object, RailModel>()
+function model() {
+  const key = currentSystem() ?? fixed
+  let value = catalogues.get(key)
+  if (!value) catalogues.set(key,value=compile())
+  return value
+}
+
+export function bodyList(): readonly Body[] { return model().list }
 
 // Shared by force stages, heliometry and frame changes at exactly the same
 // epoch. Parent-relative derivatives in nonrotating axes; never mutate them.
 export function railSystem(t: number): Readonly<Record<string, Rail>> {
-  if (epoch === t) return snapshot
+  const cache = model()
+  if (cache.epoch === t) return cache.snapshot
+  const {ellipses, planets, children, systemMu} = cache
   const result: Record<string, Rail> = { sol: { r: [0,0,0], v: [0,0,0], a: [0,0,0] } }
   for (const { id, a, mu, e, mean, rate, p, q } of ellipses) {
     const m = mean + (t % (TAU/rate))*rate
@@ -94,7 +143,7 @@ export function railSystem(t: number): Readonly<Record<string, Rail>> {
   }
   // The planetary ellipse describes the system barycentre. Give the planet
   // its reflex motion or the indirect gravity of large moons would disappear.
-  for (const planet of [haven, vesper, brume]) {
+  for (const planet of planets) {
     const center = result[planet.id], mu = systemMu(planet)
     for (const moon of children[planet.id]) {
       const relative = result[moon.id], ratio = moon.mu / mu
@@ -103,12 +152,13 @@ export function railSystem(t: number): Readonly<Record<string, Rail>> {
       center.a = sub(center.a, scale(relative.a, ratio))
     }
   }
-  epoch = t
-  return snapshot = result
+  cache.epoch = t
+  return cache.snapshot = result
 }
 
 export function ephemeris(id: string, t: number, precision?: Pick<Precision, 'mode'>): State {
-  if (precision?.mode === 'perturbed') {
+  // Generated flight modes differ in forces, never in their reference sky.
+  if (currentSystem() || precision?.mode === 'perturbed') {
     const { r, v } = railSystem(t)[id]
     return { r: [...r], v: [...v] }
   }
@@ -249,7 +299,7 @@ function encounterLimit(f: Trajectory, terrain: number): number {
   let dt = Math.min(15, .05*radius/Math.max(speed, circular),
     2*gap/(closing + Math.sqrt(closing*closing + 4*b.mu*gap/radius**2)))
   if (b.parent) dt = Math.min(dt, (b.soi - radius)/(speed + circular))
-  for (const child of children[b.id]) {
+  for (const child of model().children[b.id]) {
     const state = railSystem(f.t)[child.id]
     const distance = norm(sub(f.r, state.r))
     dt = Math.min(dt, (distance-child.soi)/(norm(sub(f.v, state.v)) + circular + Math.sqrt(2*child.mu/child.soi)))
@@ -265,8 +315,20 @@ export function coastLimit(f: Trajectory, terrainClearance = 0): number {
   let limit = crossing(o, floor, false)
   if (f.precision?.ionWatts) limit = Math.min(limit,15)
   if (b.parent) limit = Math.min(limit, crossing(o, b.soi, true))
+  const field = currentSystem()?.fields, {children,systemMu} = model()
   for (const child of children[b.id]) {
-    const inner = child.distance - child.soi, outer = child.distance + child.soi
+    let width = child.soi, near = child.distance, reflex = 0
+    if (field) {
+      const e = field[child.id].eccentricity
+      near *= 1-e
+      width += child.distance*e
+      for (const moon of children[child.id]) {
+        const ecc = field[moon.id].eccentricity
+        width += moon.mu/systemMu(child)*moon.distance*(1+ecc)
+        reflex += moon.mu/(moon.distance*(1-ecc))**2
+      }
+    }
+    const inner = child.distance-width, outer = child.distance+width
     if (o.apo < inner || o.peri > outer) continue
     if (o.r < inner || o.r > outer) {
       limit = Math.min(limit, o.r < inner ? crossing(o, inner, true) : crossing(o, outer, false))
@@ -280,7 +342,7 @@ export function coastLimit(f: Trajectory, terrainClearance = 0): number {
     if (gap <= 0) return 0.1
     const closing = -dot(dr, sub(f.v, moon.v)) / distance
     const speed = norm(f.v), a = 4*b.mu / (o.r*o.r)
-    const relative = a + b.mu / (child.distance*child.distance)
+    const relative = field ? a+(b.mu+systemMu(child))/(near*near)+reflex : a+b.mu/(near*near)
     const approach = Math.sqrt(closing*closing + 2*relative*gap)
     limit = Math.min(limit, o.r / (speed + Math.sqrt(speed*speed + a*o.r)),
       closing >= 0 ? 2*gap / (closing + approach) : (approach - closing) / relative)
@@ -297,8 +359,8 @@ export function patch(f: Trajectory): boolean {
     f.body = b.parent
     return true
   }
-  for (const child of children[b.id]) {
-    if (f.precision?.mode !== 'perturbed' && Math.abs(r - child.distance) >= child.soi) continue
+  for (const child of model().children[b.id]) {
+    if (!currentSystem() && f.precision?.mode !== 'perturbed' && Math.abs(r - child.distance) >= child.soi) continue
     const origin = ephemeris(child.id, f.t, f.precision), relative = sub(f.r, origin.r)
     if (norm(relative) >= child.soi) continue
     f.r = relative
@@ -318,7 +380,8 @@ export function transfer(f: Trajectory, target: string) {
   }
   const r = norm(f.r), d = destination.distance
   if (Math.abs(r-d) <= destination.soi) throw new Error('Already in the target orbital band; use rendezvous phasing instead')
-  const v = Math.sqrt(b.mu/r), n = v/r, targetRate = Math.sqrt(b.mu/d)/d
+  const v = Math.sqrt(b.mu/r), n = v/r
+  const targetRate = currentSystem() ? Math.sqrt((b.mu+model().systemMu(destination))/d**3) : Math.sqrt(b.mu/d)/d
   const flightTime = periodAt((r+d)/2, b.mu) / 2
   const phase = wrap(destination.phase*DEG + (f.t % (TAU/targetRate))*targetRate - Math.atan2(f.r[1], f.r[0]))
   const required = wrap(Math.PI - targetRate * flightTime), relative = n - targetRate

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Operations Center · Farpoint Expedition</title>
+  <link rel="stylesheet" href="./expedition.css">
+  <script type="module" src="./expedition.js"></script>
+</head>
+<body>
+  <a class="skip" href="#records">Skip chart to records</a>
+  <header>
+    <div class="brand">
+      <svg width="42" height="42" viewBox="0 0 42 42" aria-hidden="true">
+        <circle cx="21" cy="21" r="14" fill="none" stroke="currentColor"/>
+        <path d="M5 36 19 12 23 22 35 23 24 27 26 35 18 30Z" fill="currentColor"/>
+        <circle cx="33" cy="9" r="3" fill="currentColor"/>
+      </svg>
+      <div>FARPOINT <span>/ EXPEDITION</span><h1>Operations Center</h1></div>
+    </div>
+    <div class="scope"><strong id="authority">Read only</strong><span id="anchor"></span></div>
+  </header>
+  <div id="message" role="status">Retrieving committed evidence…</div>
+  <button hidden id="retry">Reconnect</button>
+  <main hidden>
+    <section class="timeline" aria-label="Review boundary">
+      <div class="mission"><div><span id="world" class="label"></span><h2 id="title"></h2></div><button id="brief">Mission brief</button></div>
+      <div class="clock">
+        <div><span id="clock"></span><div id="horizon"></div></div>
+        <button id="prev" aria-label="Previous revision">‹</button>
+        <label for="slider"><span id="revision"></span><input id="slider" type="range" min="0" step="1"></label>
+        <button id="next" aria-label="Next revision">›</button><button id="latest">Latest</button>
+      </div>
+      <form id="seek">
+        <label for="day">Through day</label><input id="day" type="number" min="0" step="any" required><button>Go</button>
+        <span id="basis">Latest commit at or before this time.</span>
+      </form>
+    </section>
+    <nav aria-label="Review sections" id="tabs"></nav>
+    <div class="grid">
+      <div>
+        <section class="panel chart" aria-label="Navigation">
+          <div class="bar">
+            <h2>Navigator</h2>
+            <select id="frame" aria-label="Frame"></select>
+            <button id="compact" aria-pressed="false">Tables only</button>
+          </div>
+          <div id="visual">
+            <div id="map" aria-hidden="true"></div>
+            <div id="camera" class="actions">
+              <button id="yaw" aria-label="Rotate east">Rotate</button><button id="pitch" aria-label="Tilt north">Tilt</button>
+              <button id="closer" aria-label="Zoom in">+</button><button id="farther" aria-label="Zoom out">−</button>
+              <button id="reset">Reset</button>
+            </div>
+            <p id="legend">Drag to rotate. Rings show nominal uncertainty, not present position. Asset tracks join reported samples only.</p>
+          </div>
+        </section>
+        <section id="alerts" class="panel" hidden aria-label="Ground alerts"></section>
+        <section class="panel" id="records" tabindex="-1" aria-label="Review records">
+          <div class="bar"><h2 id="heading"></h2><input id="filter" type="search" placeholder="Filter loaded rows" aria-label="Filter loaded rows"></div>
+          <form hidden id="query">
+            <label>Asset<input name="asset" autocomplete="off"></label><label>Actor<input name="actor" autocomplete="off"></label>
+            <label>Exact tag<input name="tag" autocomplete="off"></label><label>Receipt #<input name="receipt" type="number" min="1"></label>
+            <label>From T+ s<input name="from" type="number" min="0" step="any"></label><label>Through T+ s<input name="to" type="number" min="0" step="any"></label>
+            <button>Find evidence</button><button type="reset">Clear</button>
+          </form>
+          <div id="review"></div><div id="results"></div>
+          <button id="more" hidden>Older events</button>
+        </section>
+      </div>
+      <aside class="panel" aria-label="Selection">
+        <div class="bar"><span id="inspection" class="label"></span><button id="back">Back to list</button></div>
+        <div id="details" tabindex="-1"></div>
+      </aside>
+    </div>
+  </main>
+  <footer>Passive archive · 86,400 s/day · No activity or acknowledgment is issued from here</footer>
+</body>
+</html>

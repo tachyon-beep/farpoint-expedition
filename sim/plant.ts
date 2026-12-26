@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { engines, event, mass } from './flight.ts'
+import { leak } from './hardware.ts'
 import type { Operations } from './frontier.ts'
 import { add, clamp, dot, G0, norm, scale, sub } from './math.ts'
 import { panelPower } from './operations.ts'
@@ -146,7 +147,7 @@ export function plantDraw(f: Flight, power: Operations, ionWatts: number): numbe
   const comms = !bus.radio || p.antenna === 'off' ? 0 : p.antenna === 'dish' ? 40 : 8
   const life = bus.life && p.occupants ? 15 + p.occupants * (p.recycle ? 75 : 20) + clamp(289-p.cabinK,0,12)*15 : 0
   const wheels = bus.wheels ? 10 + (f.rig && (norm(f.rig.torque) || norm(f.rig.omega) > .01) ? 65 : 0) : 0
-  return 3 + processor + comms + life + wheels + fault + ionWatts + (p.work ? 90 : 0) +
+  return 3 + processor + comms + life + wheels + fault + ionWatts + (f.rig?.hull?.watts ?? 0) + (p.work ? 90 : 0) +
     (bus.coolant ? 14 : 0) + (bus.payload ? power.economy ? 8 : 79 : 0) + (f.controls.throttle && f.stages[0]?.fuel ? 120 : 0)
 }
 
@@ -155,7 +156,7 @@ export function plantDraw(f: Flight, power: Operations, ionWatts: number): numbe
 // at the previous T so even long surface steps remain passive and positive.
 function thermal(f: Flight, dt: number, watts: number, sun: number, side: number) {
   const p = f.plant!, heat = p.computerK, wall = p.cabinK, rad = p.radiatorK
-  const crew = p.occupants, modules = count(f,'radiator')
+  const crew = p.occupants, modules = f.rig?.hull?.radiators ?? count(f,'radiator')
   const pump = p.powered && p.bus.coolant && !p.faults.coolant
   const kr = pump ? 22 + modules*6 + crew*10 : .35
   const kw = 6 + 12*crew
@@ -183,7 +184,7 @@ export function advancePlant(f: Flight, power: Operations, dt: number, discharge
   const p = f.plant!, bus = p.bus
   p.powered = supplied(p,power)
   thermal(f, dt, watts, sun, side)
-  const nominal = 300 + 1200 * count(f,'battery')
+  const nominal = 300 + 1200 * (f.rig?.hull?.batteries ?? count(f,'battery'))
   // 20% permanent loss over 1000 discharge cycles at room temperature;
   // hot calendar aging and cold/overheated cells also reduce usable charge.
   p.health = Math.max(.45, p.health - .0002*discharge/nominal - dt/(30*365*day)*2**clamp((p.cabinK-298)/10,-4,8))
@@ -234,7 +235,8 @@ export function advancePlant(f: Flight, power: Operations, dt: number, discharge
   p.settled = f.status !== 'flying' || f.controls.throttle ? 120 : p.settled > dt + 1e-8 ? p.settled - dt : 0
   const stage = f.stages[0]
   if (stage && p.feedOpen && p.faults.leak) {
-    stage.fuel = Math.max(0,stage.fuel - dt*.04*p.severity)
+    if(f.rig?.hull) leak(f,dt*.04*p.severity)
+    else stage.fuel = Math.max(0,stage.fuel - dt*.04*p.severity)
     if (!stage.fuel) cut(f)
   }
 }
@@ -264,7 +266,8 @@ function chamber(f: Flight, stage: number) {
 export function ignition(s: Stored, throttle: number): void {
   const { flight:f, power } = s, p = f.plant
   if (!p || !throttle) return
-  if (!(throttle >= .1 && throttle <= 1)) throw new Error('Throttle range is 0 or 0.1–1')
+  if (!(throttle >= (f.rig?.hull ? 0 : .1) && throttle <= 1)) throw new Error(f.rig?.hull ? 'Throttle range is 0–1' : 'Throttle range is 0 or 0.1–1')
+  if (f.rig?.hull?.pump) throw new Error('Stop the transfer pump before ignition')
   if (!computerOnline(s)) throw new Error('Flight computer offline')
   if (!p.feedOpen) throw new Error('Open propellant feed before ignition')
   if (p.work) throw new Error('Service underway')

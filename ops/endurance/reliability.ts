@@ -10,6 +10,7 @@ import { DAY, EPS, asset, emit, fail, name, random, stat, tick, tool, uid,
 import { free, hold, kg, peek, put, take } from './custody.ts'
 import { maintain, service, staff } from './industry.ts'
 import { disconnect } from './world.ts'
+import { profile } from '../expedition/bridge.ts'
 
 // A serial represents a line-replaceable unit (e.g. the battery bank, not each cell).
 // Limits are additive equivalents: simultaneous loading spends both allowances.
@@ -339,6 +340,7 @@ function release(w:World,bay:Asset,j:Job) {
     else settleInput(w,bay,j,j.input.fraction)
   }
   maintain(w,bay,-1)
+  if(w.x)profile().labor.release(w,j.id)
   delete w.reliability.jobs[j.target]
 }
 function finish(w:World,bay:Asset,j:Job,p:Part) {
@@ -388,7 +390,7 @@ function available(w:World,bay:Asset,a:Asset) {
     (a===bay||bay.links.includes(a.id))&&!a.flight.controls.throttle
 }
 function powered(w:World,bay:Asset,a:Asset,j:Job) {
-  return available(w,bay,a)&&(bay.kind!=='ship'||j.energyLeft>EPS||j.remaining<=EPS||bay.power.charge>50)
+  return (!w.x||profile().labor.staffed(w,j.id))&&available(w,bay,a)&&(bay.kind!=='ship'||j.energyLeft>EPS||j.remaining<=EPS||bay.power.charge>50)
 }
 function jobsDue(w:World) {
   const r=w.reliability
@@ -488,6 +490,11 @@ function access(w:World,who:Access,args:{asset:string;target?:string}) {
   const scope=w.grants[who.grant].assets
   if(scope&&(!scope.includes(args.asset)||!scope.includes(args.target??args.asset)))fail('ASSIGNMENT','Outside maintenance scope')
 }
+export function maintenanceInput(part:string,action:string) {
+  const resource=action==='replace'?rating(part).spare:'parts'
+  const count=action==='inspect'||action==='retest'?0:action==='overhaul'?3:action==='repair'||action==='recover'?2:1
+  return {resource,count}
+}
 function request(w:World,who:Access,args:Work,action:Action) {
   access(w,who,args)
   const bay=asset(w,args.asset),a=asset(w,args.target??bay.id),r=w.reliability,p=r.parts[a.id][args.part]
@@ -503,11 +510,11 @@ function request(w:World,who:Access,args:Work,action:Action) {
   if(action==='retire'&&(a.ship.crew.length||a.kind!=='ship'))fail('RETIRE','Only an uncrewed ship can be retired')
   if(action==='retest'&&!p.pending)fail('CHECK','No outstanding acceptance test')
   if((action==='repair'||action==='overhaul'||action==='recover')&&p.fatigue>=1)fail('LIMIT','Beyond repair; replace this unit')
-  const resource=action==='replace'?rating(p.kind).spare:'parts'
-  const count=action==='inspect'||action==='retest'?0:action==='overhaul'?3:action==='repair'||action==='recover'?2:1
+  const {resource,count}=maintenanceInput(p.kind,action)
   if(count&&free(w,bay,resource)<count)fail('MATERIAL',`Need ${count} free ${resource} at workshop`)
   const j:Job={id:uid(w,'service'),bay:bay.id,target:a.id,part:p.kind,action,owner:who,started:w.now,remaining:duration[action],
     state:'active',installed:false,energyLeft:0}
+  if(w.x&&!profile().labor.reserveWorkshop(w,bay.id,j.id,'engineer',true))fail('BUSY','Engineering shift unavailable')
   if(count){
     const unit=peek(bay,resource)!,massKg=kg(resource)*count
     const fraction=take(w,bay,resource,count,'maintenance',undefined,j.id)

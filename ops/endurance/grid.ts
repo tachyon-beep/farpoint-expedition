@@ -1,6 +1,7 @@
 import { dot, norm } from '../../sim/math.ts'
 import { bodies } from '../../sim/orbit.ts'
-import { dustDepth, patchedSky, precisionSky } from '../../sim/precision.ts'
+import { dustDepth, irradiance, patchedSky, precisionSky } from '../../sim/precision.ts'
+import { profile } from '../expedition/bridge.ts'
 import { DAY, EPS, YEAR, emit, stat, tick, type Asset, type World } from './core.ts'
 import { free, put, quantity, room, take } from './custody.ts'
 import { sunlightLimit } from './physics.ts'
@@ -11,6 +12,7 @@ export interface Meter {
   reactorSeconds:number; solarW:number; refresh:number; dark:boolean; cutout:boolean
   generatedWh:number;loadWh:number;importWh:number;exportWh:number;lossWh:number;rejectedWh:number
   deficit:number; poweredSeconds:number
+  irradiance?:number; darkness?:number; longestDark?:number
 }
 export function meter():Meter {
   return {reactorSeconds:0,solarW:0,refresh:0,dark:false,cutout:false,generatedWh:0,loadWh:0,importWh:0,exportWh:0,lossWh:0,rejectedWh:0,deficit:0,poweredSeconds:0}
@@ -31,6 +33,22 @@ export const operating=(w:World,a:Asset,module:string)=>a.status==='operational'
 const chargeEfficiency=.95, dischargeEfficiency=.9, fuelRate=.01/DAY, lifetime=8*YEAR
 const solarPeriod=900
 function solar(w:World,a:Asset,m:Meter){
+  if(w.x){
+    // Site weather is an absolute sample-and-hold process. The thermostat
+    // sees darkness even when there is no deployed photovoltaic hardware.
+    if(!a.ship.crew.length&&!a.modules.includes('solar'))return 0
+    const f=a.flight
+    if(w.now+EPS>=m.refresh){
+      const sky=(f.precision?.mode==='perturbed'?precisionSky:patchedSky)(f.body,f.r,f.t)
+      const incidence=a.kind==='site'?Math.max(0,-dot(f.r,sky.solar)/(norm(f.r)*sky.distance)):1
+      m.irradiance=irradiance(f.body,f.r,f.t,sky)
+      m.dark=m.irradiance<=0||incidence===0
+      m.refresh=tick((Math.floor((w.epoch+w.now+EPS)/solarPeriod)+1)*solarPeriod-w.epoch)
+      m.solarW=m.dark?0:4000*m.irradiance/1361*Math.exp(-dustDepth(f))*Math.sqrt(incidence)
+    }
+    return a.power.arrays==='tracking'&&operating(w,a,'solar')?
+      m.solarW*count(a,'solar')*factor(w,a,'solar')*profile().research.equipmentFactor(w,a.id,'solar'):0
+  }
   if(!operating(w,a,'solar')||a.power.arrays!=='tracking'){m.refresh=0;m.solarW=0;return 0}
   const f=a.flight, sky=(f.precision?.mode==='perturbed'?precisionSky:patchedSky)(f.body,f.r,f.t)
   const incidence=a.kind==='site'?-dot(f.r,sky.solar)/(norm(f.r)*sky.distance):1
@@ -59,6 +77,7 @@ export function network(w:World,ids:string[]):Grid {
     const coolant=plant.radiatorOpen && plant.bus.coolant && !plant.faults.coolant
     const cooling=600+(coolant?6000*count(a,'radiator')*factor(w,a,'radiator'):0)
     const bus=plant.bus.B || (plant.bus.A && !plant.faults.short)
+    if(w.x&&!bus)solar(w,a,m)
     if(bus){
       d.solarW=solar(w,a,m)
       if(operating(w,a,'reactor')&&m.reactorSeconds<lifetime-EPS&&free(w,a,'uranium')>1e-12)
@@ -155,13 +174,14 @@ export function recharge(w:World,grid:Grid){
 // limits and stress law. The facility thermostat is a first-order cabin;
 // constant controls admit an exact step and explicit threshold locations.
 const cabin=(k:number,target:number,t:number)=>target+(k-target)*Math.exp(-t/1800)
-function life(a:Asset,d:Dispatch){
+function life(w:World,a:Asset,d:Dispatch){
   const p=a.flight.plant!,crew=a.ship.crew.length,live=d.services.includes('habitat')
   const target=live?294:270+20*crew
   const breath=p.oxygen>1e-12?crew/DAY:0
   const scrub=live?(p.co2>1e-12?1.3*4*count(a,'habitat')/DAY:breath):0
   const oxygen=.65*scrub*Number(p.recycle)-.84*breath,co2=breath-scrub
-  const water=crew*3*(live&&p.recycle ? .08 : 1)/DAY,food=crew/DAY
+  const nominal=crew*3*(live&&p.recycle ? .08 : 1)/DAY,food=crew/DAY
+  const water=w.x&&live&&p.recycle?nominal*profile().research.waterFactor(w,a.id):nominal
   const pressure=(t:number)=>{
     const rt=8.314*cabin(p.cabinK,target,t)/(3*Math.max(1,crew))
     return [(p.oxygen+oxygen*t)*rt/.032,(p.co2+co2*t)*rt/.044]
@@ -169,10 +189,15 @@ function life(a:Asset,d:Dispatch){
   const [o,c]=pressure(.00001),k=cabin(p.cabinK,target,.00001)
   const danger=o<14000||c>=2000||k<255||k>322
   const dry=p.water<=1e-12,hungry=a.ship.supplies<=1e-12
-  return {crew,live,target,oxygen,water,co2,food,pressure,danger,dry,hungry,stress:danger?1:dry?1/144:-2}
+  return {crew,live,target,oxygen,water,nominal,co2,food,pressure,danger,dry,hungry,stress:danger?1:dry?1/144:-2}
 }
-function lifeLimit(a:Asset,d:Dispatch,dt:number){
-  const p=a.flight.plant!,s=life(a,d)
+/** Use the same right-hand state at a localized crossing as the stress
+ * integrator. A raw endpoint can still be safe by half a clock tick. */
+export function facilityExposure(w:World,a:Asset){
+  return life(w,a,w.industry.sites[a.id].dispatch).danger
+}
+function lifeLimit(w:World,a:Asset,d:Dispatch,dt:number){
+  const p=a.flight.plant!,s=life(w,a,d)
   if(!s.crew)return dt
   if(!s.hungry)dt=Math.min(dt,a.ship.supplies/s.food)
   else dt=Math.min(dt,DAY-a.ship.starvation)
@@ -226,14 +251,16 @@ export function powerLimit(w:World,a:Asset){
     const target=m.cutout ? .2*p.capacity : p.capacity
     dt=Math.min(dt,(target-p.charge)*3600/(chargeEfficiency*d.charge))
   }
-  if(a.power.arrays==='tracking'&&operating(w,a,'solar')){
+  if(w.x){
+    if(m.refresh>w.now)dt=Math.min(dt,m.refresh-w.now)
+  }else if(a.power.arrays==='tracking'&&operating(w,a,'solar')){
     dt=Math.min(dt,sunlightLimit(a))
     if(m.refresh>w.now)dt=Math.min(dt,m.refresh-w.now)
   }
-  return a.ship.crew.length?lifeLimit(a,d,dt):dt
+  return a.ship.crew.length?lifeLimit(w,a,d,dt):dt
 }
 function metabolism(w:World,a:Asset,d:Dispatch,m:Meter,dt:number){
-  const p=a.flight.plant!,s=life(a,d),ship=a.ship
+  const p=a.flight.plant!,s=life(w,a,d),ship=a.ship
   p.occupants=s.crew;p.cabinK=cabin(p.cabinK,s.target,dt)
   if(!s.crew){p.stress=0;p.incapacitated=false;return}
   if(!s.live||s.danger||s.hungry||s.dry){
@@ -243,6 +270,7 @@ function metabolism(w:World,a:Asset,d:Dispatch,m:Meter,dt:number){
     const q=quantity(a,r)
     if(n>0&&q>0)take(w,a,r,Math.min(q,n),'life')
   }
+  if(w.x&&s.water<s.nominal&&!s.dry)profile().research.recycled(w,a.id,(s.nominal-s.water)*Math.min(dt,p.water/s.water))
   consume('food',s.food*dt);consume('water',s.water*dt)
   if(s.oxygen<0)consume('oxygen',-s.oxygen*dt)
   if(s.co2<0)consume('co2',-s.co2*dt)
@@ -274,6 +302,10 @@ export function powerStep(w:World,a:Asset,dt:number){
     if(amount>0)take(w,a,'uranium',amount,'reactor')
   }
   if(m.dark)power.eclipseSeconds+=dt
+  if(w.x&&m.irradiance!==undefined){
+    m.darkness=m.dark?tick((m.darkness??0)+dt):0
+    m.longestDark=Math.max(m.longestDark??0,m.darkness)
+  }
   if(!power.outage)m.poweredSeconds+=dt
   const removed=d.draw*hours/dischargeEfficiency,added=d.charge*hours*chargeEfficiency
   const before=power.charge

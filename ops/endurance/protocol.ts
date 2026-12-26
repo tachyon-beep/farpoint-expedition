@@ -3,7 +3,9 @@ import type { Ledger } from '../../ledger.ts'
 import { name, roles, type Access, type Data } from './core.ts'
 import { authority, permitted, registry } from './engine.ts'
 import { timing } from './radio.ts'
-import { CampaignStore, historySchema } from './store.ts'
+import { historySchema } from './store.ts'
+import { resolveStore } from '../expedition/store.ts'
+import { handbook } from '../expedition/handbook.ts'
 
 const binding=z.strictObject({actor:name,role:z.enum(roles),grant:name})
 const envelope={revision:z.int().nonnegative(),key:z.string().min(1).max(96)}
@@ -20,12 +22,14 @@ Flight command ops: control, attitude, rcs, feed, stage, chute, trim, release, c
 export function bindCampaign(ledger:Ledger,id:string,env:NodeJS.ProcessEnv) {
   if(!env.FARPOINT_DB||!id)throw new Error('Require explicit campaign and database')
   const who=binding.parse({actor:env.FARPOINT_ACTOR,role:env.FARPOINT_ROLE,grant:env.FARPOINT_GRANT})
-  const store=new CampaignStore(ledger)
+  const store=resolveStore(ledger,id,true),world=store.get(id)
   const check=()=>authority(store.get(id),who)
-  check()
-  return {check,manual:manual(who),register(register:Register){
+  authority(world,who)
+  const profile=world.x?'Expedition':'Endurance'
+  const guide=manual(who).replace('Farpoint Endurance',`Farpoint ${profile}`)
+  return {check,profile,manual:world.x?handbook(guide,who):guide,register(register:Register){
     register('query_history','Page delivered events as of a stable revision. Pass next as cursor for the next page; use reverse for most recent first.',historySchema,p=>store.query(id,who,'query_history',p))
-    for(const t of registry().values()){
+    for(const t of registry(world).values()){
       if(!permitted(who.role,t))continue
       if(t.read)register(t.name,t.description,t.schema,p=>store.query(id,who,t.name,p))
       else {

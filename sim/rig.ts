@@ -1,5 +1,7 @@
 import { COOL_TIME, engines, event, mass, tanks } from './flight.ts'
 import { add, cross, DEG, G0, norm, scale, sub, unit } from './math.ts'
+import { loadTree, type Hull } from './hardware.ts'
+export { stepServices } from './hardware.ts'
 import { equipment } from './program.ts'
 import type { MechanicAction, ModuleKind } from './program.ts'
 import { fromBody, initialAttitude, rotateCraft, toBody } from './rotation.ts'
@@ -17,6 +19,7 @@ export interface Rig {
   q: Quaternion; omega: Vec; tracking: boolean; saturated: boolean
   sas: boolean; torque: Vec; gimbal: [number, number]; efficiency: number
   cargo: number; attached: number; moduleMass: number; parts: Part[]; vibration?: number
+  hull?: Hull; upgrade?: {thrust?: number; shield?: number}; swivel?: {axis: Vec; aim: Vec}
 }
 
 const ambient = 288 // K, heat sink temperature
@@ -78,6 +81,10 @@ export function engineFactor(f: Flight, index = 0): number {
   const s = f.stages[index], rig = f.rig
   if (!s || (!index && f.plant && !f.plant.feedOpen)) return 0
   if (!rig) return 1
+  if (rig.hull && !index) {
+    const e=engines[s.engine],h=rig.hull
+    return rig.efficiency*h.flow*e.isp*G0/(s.engines*e.thrust*h.throttle)
+  }
   const stage = f.design.stages.length - f.stages.length + index
   let live = 0
   for (const p of rig.parts) {
@@ -102,7 +109,8 @@ export function properties(f: Flight, solo = false): Shape {
   const inertia: Vec = [0,0,0], products: Vec = [0,0,0]
   for (const p of rig.parts) {
     const stage = p.stage === undefined ? undefined : f.stages[p.stage - active]
-    const m = p.mass + (p.kind === 'tank' ? stage!.fuel / stage!.tanks : 0)
+    const mount = rig.hull?.mounts[p.id]
+    const m = p.mass + (p.kind === 'tank' ? mount?.fuel ?? stage!.fuel / stage!.tanks : 0)
     const [x,y,z] = p.at
     hub -= m
     center[0] += x*m; center[1] += y*m; center[2] += z*m
@@ -116,12 +124,14 @@ export function properties(f: Flight, solo = false): Shape {
     area += weight
     pressure[0] += weight*x; pressure[1] += weight*y; pressure[2] += weight*z
     if (p.kind === 'engine' && p.stage === active) {
+      if (mount && !mount.flow) continue
       live++
-      thrust[0] += x; thrust[1] += y; thrust[2] += z
-    } else if (p.kind === 'wing') wings++
-    else if (p.kind === 'brace') braces++
+      const fraction = mount ? mount.flow / rig.hull!.flow : 1
+      thrust[0] += x*fraction; thrust[1] += y*fraction; thrust[2] += z*fraction
+    } else if (p.kind === 'wing') wings+=mount?.joint?.position??1
+    else if (p.kind === 'brace' && !p.id.startsWith('hub:')) braces++
     else if (p.kind === 'radiator') radiators++
-    else if (p.kind === 'wheel') wheels++
+    else if (p.kind === 'wheel' && (!mount || mount.linked && mount.powered)) wheels++
   }
   // Compound tensors arrive about this hub; shift the entire assembly once.
   if (!solo && rig.attached && f.berth?.compound) {
@@ -134,12 +144,13 @@ export function properties(f: Flight, solo = false): Shape {
     }
   }
   const plant = f.plant
+  if (rig.hull) radiators = rig.hull.radiators
   if (plant && (!plant.radiatorOpen || !plant.bus.coolant || plant.faults.coolant || !plant.powered)) radiators = 0
   // Shift from the hub to the current centre (parallel-axis theorem).
   for (let i = 0; i < 3; i++) {
     center[i] /= kg
     pressure[i] /= area
-    if (live) thrust[i] /= live
+    if (live && !rig.hull) thrust[i] /= live
   }
   const [x,y,z] = center
   inertia[0] += hub*1.3125 - kg*(y*y + z*z)
@@ -205,6 +216,10 @@ export function finishRig(f: Flight, p: Shape, pose: Rotation, dt: number, accel
     const prior = rig.vibration ?? 0
     rig.vibration = excitation + (prior-excitation)*Math.exp(-dt/.8)
   }
+  if (rig.hull) {
+    loadTree(f,p,pose,dt,acceleration,thrust,nozzle(rig),pressure,flux)
+    return
+  }
   for (const part of rig.parts) {
     const engine = part.kind === 'engine', tank = part.kind === 'tank'
     const power = engine && !part.failed && part.stage === p.active ? engineLoad : 0
@@ -256,6 +271,7 @@ export function mechanicalAction(f: Flight, a: MechanicAction): void {
   }
   if (f.plant && !f.plant.feedOpen) throw new Error('Propellant manifold isolated')
   if (a.op === 'feed') {
+    if (rig.hull) throw new Error('Use a routed pump transfer between installed tanks')
     const from = f.stages[a.from], to = f.stages[a.to]
     if (!from || !to || from === to) throw new Error('Select two different remaining stages')
     if (!(a.kg > 0 && a.kg <= from.fuel)) throw new Error('Insufficient source propellant')
@@ -266,7 +282,7 @@ export function mechanicalAction(f: Flight, a: MechanicAction): void {
     return
   }
   if (f.status !== 'flying') throw new Error('Translation jets require free flight')
-  if (!rig.parts.some(p => p.kind === 'rcs' && !p.failed)) throw new Error('No working RCS translation jets')
+  if (!rig.parts.some(p => p.kind === 'rcs' && !p.failed && (!rig.hull || rig.hull.mounts[p.id].linked && rig.hull.mounts[p.id].powered))) throw new Error('No working RCS translation jets')
   const dv: Vec = [a.x, a.y, a.z], speed = norm(dv)
   if (!speed) throw new Error('Specify a nonzero RCS impulse')
   // Paired jets translate without a moment, using the active tank, not an

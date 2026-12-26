@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { DAY, LIMIT, asset, emit, fail, log, name, roles, stat, tick, tool, uid, type Access, type Data, type Grant, type Role, type Tool, type World } from './core.ts'
 import { issue } from './engine.ts'
+import { profile, scope } from '../expedition/bridge.ts'
 import { commitments, cost, target } from './strategy.ts'
 import { citations, milestones, page, pageFields, pin, tools as planningTools, watchLimit, type Planning } from './planning.ts'
 export { processWatches } from './planning.ts'
@@ -31,6 +32,7 @@ const spending:Record<string,true>={place_order:true,opportunity:true,resume_ord
 function checkScope(w:World,g:Grant,t:Tool,args:Data) {
   const allowed=g.assets
   if(!allowed||t.read) return
+  if(w.x)return scope(w,g,t.name,args)
   function check(id:unknown) {
     if(typeof id!=='string'||!allowed!.includes(id)) fail('FORBIDDEN','Outside assigned asset scope')
   }
@@ -68,7 +70,7 @@ export function authorize(w:World,who:Access,t:Tool,args:Data,approved=false):Da
   if(t.name==='suspend'&&args.release&&!leader) fail('FORBIDDEN','Safety may hold but may not release a hold')
   const critical=t.review||t.name==='flight_command'&&riskyFlight[String((args.action as Data).op)]||
     t.name==='maintain_equipment'&&args.action==='retire'
-  const spend=spending[t.name]?cost(args,w):0
+  const spend=w.x?profile().cost(w,t.name,args):spending[t.name]?cost(args,w):0
   const hierarchy=!leader&&w.options.roles?.includes('director')
   if(!approved&&(spend>(grant.spend??Infinity)||critical&&(hierarchy||w.agency.risk[grant.grant]==='routine'))) {
     if(!hierarchy) fail('FORBIDDEN','Above delegated limit without independent review authority')
@@ -93,7 +95,7 @@ function decide(w:World,who:Access,p:z.infer<typeof review>) {
     if(who.grant!==r.proposer.grant) fail('FORBIDDEN','Only the original proposer may withdraw')
   } else if(who.role!=='director'||who.actor===r.proposer.actor) fail('FORBIDDEN','An independent director must decide')
   if(p.decision==='approve') {
-    if(spending[r.tool]&&cost(r.args,w)!==r.spend) fail('REVIEW','The quote changed; resubmit the terms')
+    if(w.x?profile().cost(w,r.tool,r.args)!==r.spend:spending[r.tool]&&cost(r.args,w)!==r.spend) fail('REVIEW','The quote changed; resubmit the terms')
     r.receipt=issue(w,r.proposer,r.tool,r.args,true)
   }
   r.status=p.decision==='approve'?'approved':p.decision==='reject'?'rejected':'withdrawn'
@@ -235,7 +237,7 @@ export function brief(w:World,who:Access):Data {
     approvals,receipts,deadlines,overdueMilestones:plans.length-upcoming.length,alerts,messages,shifts,atRisk,
     deskOmitted:{approvals:nReviews-approvals.length,receipts:nReceipts-receipts.length,deadlines:upcoming.length-deadlines.length,
       alerts:nAlerts-alerts.length,messages:nMessages-messages.length,shifts:nShifts-shifts.length,atRisk:Math.max(0,obligations.length-3)},
-    inspect:['query_team','query_dependencies','query_watches','query_knowledge','query_strategy']}
+    inspect:['query_team','query_dependencies','query_watches','query_knowledge',w.x?'campaign_catalog':'query_strategy']}
 }
 
 export const tools:Tool[]=[

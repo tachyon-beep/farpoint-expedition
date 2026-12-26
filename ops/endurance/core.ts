@@ -10,6 +10,7 @@ import type { Strategy } from './strategy.ts'
 import type { Agency } from './agency.ts'
 import type { Physics } from './physics.ts'
 import type { Computer } from './flight.ts'
+import type { Expedition, ExpeditionVersions } from '../expedition/core.ts'
 
 export const DAY=86400, YEAR=365*DAY, LIMIT=10*YEAR, EPS=.0000005
 export const versions={world:'endurance/1',rules:1,physics:1,evidence:1,protocol:1} as const
@@ -54,7 +55,8 @@ export interface Order {
 }
 export interface Mission {title:string;brief:string;rules:Data;cutoff?:number;windows?:[number,number][];objectives:string[]}
 export interface World {
-  id:string;versions:typeof versions;options:Options;revision:number;now:number;epoch:number;horizon:number;serial:number;nextId:number
+  x?:Expedition
+  id:string;versions:typeof versions|ExpeditionVersions;options:Options;revision:number;now:number;epoch:number;horizon:number;serial:number;nextId:number
   mission:Mission;outcome:'active'|'success'|'failed';reason?:string;metrics:Amounts;assets:Record<string,Asset>
   custody:Custody;industry:Industry;reliability:Reliability;transport:Transport;strategy:Strategy;agency:Agency;physics:Physics
   grants:Record<string,Grant>;seen:Record<string,Snapshot>;orders:Order[];signals:Signal[];seq:number;privateSeq:number;events:Event[]

@@ -24,7 +24,8 @@ function ports(f: Flight, index?: number, occupied = false) {
     if (p.kind !== 'port') continue
     const i = n++
     if (index !== undefined && index !== i) continue
-    if (!occupied && (p.failed || f.berth!.mates.some(m => m.port === i))) continue
+    const circuit=f.rig!.hull?.mounts[p.id]
+    if (!occupied && (p.failed || circuit && (!circuit.powered || !circuit.linked) || f.berth!.mates.some(m => m.port === i))) continue
     const mount = f.design.build!.modules![Number(p.id.slice('module:'.length))]
     const axis = norm(p.at) ? unit(p.at) : z
     const tip = add(p.at,scale(axis,p.radius))

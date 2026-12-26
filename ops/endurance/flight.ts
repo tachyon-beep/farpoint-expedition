@@ -15,6 +15,7 @@ import { auxiliary, free, sync, take } from './custody.ts'
 import { factor, ignition as wear } from './reliability.ts'
 import { busy } from './transport.ts'
 import { disconnect, linked } from './world.ts'
+import { profile } from '../expedition/bridge.ts'
 
 export interface Computer {
   sensors:Sensors;guide?:Machine;target?:string;resetAtInstall?:number
@@ -55,6 +56,17 @@ export function validateControls(toolName:string,data:Data) {
 function cut(w:World,a:Asset) {a.flight.controls.throttle=0;a.flight.precision!.ionWatts=0;w.physics.firing[a.id]=false}
 function command(w:World,a:Asset,cmd:Instruction,automatic=false) {
   const f=a.flight,c=a.computer
+  if(w.x){
+    if(w.x.flight.active[a.id]){
+      if(cmd.op!=='cut'&&cmd.op!=='safe')fail('BUSY','Abort active guidance before taking control')
+      profile().abort(w,a)
+    }
+    if((cmd.op==='rcs'||cmd.op==='stage'||cmd.op==='ion'&&cmd.watts||cmd.op==='control'&&cmd.throttle)&&!profile().yard.ready(w,a.id))
+      fail('SERIAL','Complete yard acceptance before dispatch')
+    if(cmd.op==='release'||cmd.op==='rcs'||cmd.op==='settle'||automatic&&cmd.op==='stage'||
+      f.status!=='flying'&&(cmd.op==='stage'||cmd.op==='ion'||cmd.op==='control'&&cmd.throttle))
+      fail('CLEARANCE','Use the range, berth or supervised separation procedure')
+  }
   if(cmd.op==='cut'||cmd.op==='safe') {
     cut(w,a);if(!automatic)delete c.guide
     if(cmd.op==='safe'){a.power.economy=true;f.plant!.antenna='omni';f.plant!.bus.payload=false}
@@ -77,7 +89,7 @@ function command(w:World,a:Asset,cmd:Instruction,automatic=false) {
       break
     }
     case 'release':disconnect(w,a.id,cmd.id);break
-    case 'stage':stage(f);break
+    case 'stage':if(w.x)profile().separate(w,a);else stage(f);break
     case 'chute':chute(f);break
     case 'rcs':auxiliary(w,a,'rcs',()=>mechanicalAction(f,cmd));break
     case 'attitude': case 'feed':mechanicalAction(f,cmd);break
@@ -124,7 +136,7 @@ export const tools=[
     const until='until' in who?Number(who.until):w.grants[who.grant].until
     if(tick(w.now+p.program.timeout)>=until)fail('LEASE','Guidance would outlive its grant')
     const a=asset(w,p.asset);ready(w,a)
-    if(a.computer.guide||busy(w,a))fail('BUSY','Active flight procedure')
+    if(a.computer.guide||busy(w,a)||w.x?.flight.active[a.id])fail('BUSY','Active flight procedure')
     a.computer.guide=install(p.program,w.now);a.computer.resetAtInstall=a.flight.plant!.boots
     return {installed:w.now,deadline:tick(w.now+p.program.timeout)}
   },{remote:'asset',review:true}),

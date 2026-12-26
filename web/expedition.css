@@ -1,0 +1,60 @@
+
+/* Expedition's chart and evidence tables share the Operations Center palette. */
+#tabs { flex-wrap: wrap; }
+#tabs [aria-pressed=true] { background: #112627; }
+#retry { display: block; margin: auto; }
+#basis { overflow-wrap: anywhere; }
+#world { letter-spacing: .04em; }
+#map svg { touch-action: none; cursor: grab; }
+#map svg:active { cursor: grabbing; }
+#map text { font-size: 11px; }
+#map .selected text, .selected strong { fill: var(--mint); color: var(--mint); }
+#camera { padding: 10px 14px 0; }
+#camera button { min-width: 36px; min-height: 34px; font: 13px var(--mono); }
+#legend { line-height: 1.65; }
+#compact[aria-pressed=true], button[aria-pressed=true] { color: var(--mint); border-color: var(--mint); }
+.chart .bar { flex-wrap: wrap; }
+#frame { max-width: 46%; flex: 1; }
+#records, #details { scroll-margin-top: 10px; }
+#review { display: grid; gap: 10px; }
+#review:not(:empty) { margin-bottom: 12px; }
+#review form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+#review label { display: grid; flex: 1 1 120px; }
+#review p { font-size: 13px; }
+#results td button, #details td button { width: 100%; text-align: left; min-height: 36px; color: var(--blue); padding: 5px 6px; }
+#results th, #results td { vertical-align: middle; padding: 7px; }
+#results th:first-child { width: 24%; }
+#results tr.selected { background: #133430; box-shadow: inset 3px 0 var(--mint); }
+#results td:first-child { padding-left: 6px; }
+#results td:last-child { color: var(--dim); }
+#details details { border-top: 1px solid var(--rule); }
+#details pre, #results pre { white-space: pre-wrap; font: 12px/1.6 var(--mono); color: #c2d8e5; }
+#details .metric { border-left: 2px solid var(--mint); padding: 8px 12px; background: #132530; }
+#details .metric strong { color: var(--mint); display: block; font: 15px/1.6 var(--mono); }
+#details .metric small { font: 12px var(--mono); }
+#details summary { overflow-wrap: anywhere; }
+#wiring { display: grid; gap: 4px; border-left: 2px solid var(--edge); padding-left: 14px; }
+#wiring button { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 5px; font: 12px var(--mono); text-align: left; }
+#wiring button::before { content: ''; width: 14px; border-top: 1px solid var(--edge); position: absolute; left: -15px; }
+#inspection, #heading, #anchor, #world, #message { overflow-wrap: anywhere; }
+#details td { vertical-align: top; }
+#details .actions { margin-block: 3px; }
+#details table { font-size: 11px; }
+#details table tr > :first-child { width: 26%; }
+#details table caption { text-align: left; font: 12px/1.5 var(--mono); color: var(--dim); padding-bottom: 6px; }
+#details .actions button { text-align: left; }
+@media (max-width: 780px) {
+  #tabs { justify-content: flex-start; }
+  .bar { flex-wrap: wrap; }
+  #camera button { min-height: 40px; }
+  #frame { max-width: 100%; }
+  #query { grid-template-columns: 1fr 1fr; }
+  #map text { font-size: 10px; }
+  #results th, #results td { padding-inline: 3px; font-size: 11px; }
+  #results td button { padding: 4px; font-size: 12px; }
+  #records #results, #details { scroll-margin-top: 42px; }
+  #details h3 { font-size: 19px; }
+  #details table { font-size: 11px; }
+  #details table tr > :first-child { width: 22%; }
+  #details table td, #details table th { padding-inline: 2px; }
+}

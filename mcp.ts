@@ -66,7 +66,7 @@ if (trialId !== undefined && !db.trial(trialId)) throw new Error('FARPOINT_TRIAL
 const trialRules = trialId ? `Assigned flight: ${trialId}. Begin with observe. No automated guidance, transfer solver, new flights or forks. See evaluate for the team's remaining fly attempts and previews. Each preview uses one of each.` : ''
 const server = new Server({ name: 'farpoint', version: '1.0.0' }, {
   capabilities: { tools: {}, resources: {} },
-  instructions: endurance ? 'Begin with agency_briefing {} and farpoint://handbook. One Endurance assignment, SI, explicit time. Confirm remote execution by receipt.' :
+  instructions: endurance ? `Begin with agency_briefing {} and farpoint://handbook. One ${endurance.profile} assignment, SI, explicit time. Confirm remote execution by receipt.` :
     assignment ? `Your operation id is ${assignment}. Begin with mission_status. Read farpoint://handbook. Use only your assigned tools.` :
     `${trialRules} Read farpoint://handbook or mission_catalog for operations. Use SI, fly explicit time and verify goals with evaluate. Flights are persistent across processes.${trialId?'':' For Mission Operations, use operation_catalog and start_operation.'}`,
 })

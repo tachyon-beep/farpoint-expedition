@@ -1,11 +1,12 @@
-import { biome } from './environment.ts'
+import { biome, elevation } from './environment.ts'
 import { event, telemetry } from './flight.ts'
 import type { FrontierAction, Operations, PowerView } from './frontier.ts'
 import { add, clamp, DEG, dot, norm, scale, sub } from './math.ts'
 import type { Run } from './missions.ts'
-import { bodies, elements, ephemeris, propagate } from './orbit.ts'
+import { bodies, bodyList, elements, ephemeris, propagate } from './orbit.ts'
+import { currentSystem } from './system.ts'
 import { advancePlant, computerOnline, plantDraw, radioLink } from './plant.ts'
-import { dustDepth, patchedSky, precisionSky } from './precision.ts'
+import { dustDepth, irradiance, patchedSky, precisionSky } from './precision.ts'
 import { count as modules } from './program.ts'
 import type { Flight, Vec } from './types.ts'
 
@@ -42,10 +43,11 @@ export interface PanelPower { distance:number; shadow:number; sun:number; side:n
 // attitude control they fall back to fixed panel projection. "sun" is flux
 // in Haven solar constants, independent of array deployment.
 export function panelPower(f: Flight, p: Operations, r = f.r, t = f.t): PanelPower {
-  const { solar, distance, shadow } = sky(f.body,r,t,f.precision)
+  const view = sky(f.body,r,t,f.precision), { solar, distance, shadow } = view
   if (shadow > 0) return { distance, shadow, sun:0, side:0, watts:0 }
   const transmission = f.precision ? Math.exp(-dustDepth(f)) : 1
-  const sun = transmission * (bodies.haven.distance / distance)**2
+  const system = currentSystem()
+  const sun = transmission * (system ? irradiance(f.body,r,t,view)/1361 : (bodies.haven.distance / distance)**2)
   const axial = dot(solar,f.axis)/distance
   const side = Math.sqrt(Math.max(0,1-axial*axial))
   let factor = 1
@@ -53,7 +55,9 @@ export function panelPower(f: Flight, p: Operations, r = f.r, t = f.t): PanelPow
     const tracking = p.arrays === 'tracking' && f.plant.bus.wheels && f.plant.powered && !f.rig?.saturated
     factor = tracking ? .72 + .28*side : .3 + .7*side
   }
-  return { distance, shadow, sun, side, watts:generation(p,distance)*transmission*factor }
+  if (f.rig?.hull && p.arrays !== 'broken') factor *= f.rig.hull.solar
+  const watts = system ? (p.arrays === 'tracking' ? 1800 : 240)*sun*factor : generation(p,distance)*transmission*factor
+  return { distance, shadow, sun, side, watts }
 }
 
 function load(f: Flight, p: Operations, ion = f.precision?.ionWatts ?? 0) {
@@ -153,7 +157,8 @@ function systemsPower(f: Flight, p: Operations, dt: number) {
       advancePlant(f,p,seconds,Math.max(0,previous-p.charge),Math.max(0,delivered-.64*ion),panel.sun,panel.side)
     }
   }
-  if (dt <= 1) {
+  const generated = currentSystem()
+  if (dt <= 1 && !generated) {
     settle(panelPower(f,p,sub(f.r,scale(f.v,dt/2)),f.t-dt/2),dt)
     return
   }
@@ -168,7 +173,18 @@ function systemsPower(f: Flight, p: Operations, dt: number) {
   while (remaining > 0) {
     const step = Math.min(remaining,flying ? 15 : 60), right = sample(step-remaining)
     if ((left.shadow > 0) !== (right.shadow > 0)) {
-      const first = step * left.shadow/(left.shadow-right.shadow)
+      let first = step * left.shadow/(left.shadow-right.shadow)
+      if (generated) {
+        // A tangent-line midpoint of a rotating pad is above the surface.
+        // Resolve ingress on the actual curved arc even for subsecond waits.
+        let lo=0, hi=step
+        while (hi-lo>1e-5) {
+          const mid=(lo+hi)/2
+          if ((sample(mid-remaining).shadow>0)===(left.shadow>0)) lo=mid
+          else hi=mid
+        }
+        first=(lo+hi)/2
+      }
       settle(left,first)
       settle(right,step-first)
     } else {
@@ -193,7 +209,7 @@ export function advancePower(f: Flight, p: Operations, dt: number): void {
     event(f, 'Solar arrays torn away · dynamic pressure exceeded 4 kPa')
   }
   const before = p.brownouts, offline = p.outage
-  if (f.plant || f.precision) {
+  if (f.plant || f.precision || currentSystem()) {
     systemsPower(f,p,dt)
     report(f,p,before,offline)
     return
@@ -242,16 +258,15 @@ function position({ body, r }: Radio, t: number, precision?: Flight['precision']
   return r
 }
 
-const system = Object.values(bodies)
 function range(a: Radio, b: Radio | null, t: number) {
-  if (b && a.body === b.body) {
+  if (b && a.body === b.body && !currentSystem()) {
     const ray = sub(b.r, a.r), d2 = dot(ray, ray)
     return clear(a.r, ray, d2, bodies[a.body].radius) ? Math.sqrt(d2) : Infinity
   }
   const precision = a.precision ?? b?.precision
   const source = position(a,t,precision), target = b ? position(b,t,precision) : ephemeris('haven',t,precision).r
   const ray = sub(target, source), d2 = dot(ray, ray)
-  for (const body of system) {
+  for (const body of bodyList()) {
     if (!b && body.id === 'haven') continue // remote links terminate at the visible home disk
     const r = body.parent ? sub(source, position({ body: body.id, r: [0, 0, 0] }, t, precision)) : source
     if (!clear(r, ray, d2, body.radius)) return Infinity
@@ -259,22 +274,31 @@ function range(a: Radio, b: Radio | null, t: number) {
   return Math.sqrt(d2) - (b ? 0 : bodies.haven.radius)
 }
 
-const antennas = groundStations.map(({ name, lat, lon }) => {
-  const xy = bodies.haven.radius * Math.cos(lat * DEG)
-  const r: Vec = [xy * Math.cos(lon * DEG), xy * Math.sin(lon * DEG), bodies.haven.radius * Math.sin(lat * DEG)]
-  return { name, r }
-})
+const antennas = new WeakMap<object, {name:string;r:Vec}[]>()
 
 export function home(a: Radio, t: number) {
   if (a.body !== 'haven') return { label: 'Haven', distance: range(a, null, t) }
-  const { radius, rotation } = bodies.haven
+  const haven = bodies.haven, { radius, rotation } = haven, system = currentSystem()
+  const key = system ?? haven
+  let stations = antennas.get(key)
+  if (!stations) {
+    stations = groundStations.map(({name,lat,lon}) => {
+      const r = system ? radius+elevation('haven',lat,lon) : radius
+      const xy = r * Math.cos(lat * DEG)
+      return {name,r:[xy * Math.cos(lon * DEG), xy * Math.sin(lon * DEG), r * Math.sin(lat * DEG)]}
+    })
+    antennas.set(key,stations)
+  }
   const angle = TAU * (t % rotation) / rotation, c = Math.cos(angle), s = Math.sin(angle)
   const fixed: Vec = [a.r[0]*c + a.r[1]*s, a.r[1]*c - a.r[0]*s, a.r[2]]
   let distance = Infinity, label = ''
-  for (const station of antennas) {
-    if (dot(fixed, station.r) < radius * (radius - .01)) continue
-    const d = norm(sub(fixed, station.r))
-    if (d < distance) { distance = d; label = station.name }
+  for (const station of stations) {
+    const r = station.r, height = system ? norm(r) : radius
+    if (dot(fixed,r) < height*(height-.01)) continue
+    const d = norm(sub(fixed,r))
+    if (d >= distance) continue
+    if (system && !Number.isFinite(range(a,{body:'haven',r:[r[0]*c-r[1]*s,r[0]*s+r[1]*c,r[2]]},t))) continue
+    distance = d; label = station.name
   }
   return { label, distance }
 }

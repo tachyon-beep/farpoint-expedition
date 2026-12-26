@@ -1,13 +1,15 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { channel } from 'node:diagnostics_channel'
 import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Ledger } from '../../ledger.ts'
 import { Rejection } from '../model.ts'
 import { fail, optionsSchema, versions, type Access, type Data, type Event, type Options, type Request, type World } from './core.ts'
 import { apply, authority, create, idle, readTool, report } from './engine.ts'
-import { appendEvents, checkEvidence, historyTables, page, type HistoryOptions } from './history.ts'
+import { appendEvents, campaignSQL, checkEvidence, historyTables, page, type HistoryOptions } from './history.ts'
 export { historySchema } from './history.ts'
 
+const commits=channel('farpoint.campaign.commit')
 const schema=`
   CREATE TABLE IF NOT EXISTS endurance_worlds(
     id TEXT PRIMARY KEY, versions TEXT NOT NULL, options TEXT NOT NULL, epoch REAL NOT NULL, horizon REAL NOT NULL,
@@ -30,6 +32,13 @@ const schema=`
   CREATE INDEX IF NOT EXISTS endurance_inputs ON endurance_requests(id,revision,entry);
   ${historyTables}`
 
+interface Profile<O> {
+  versions:World['versions']
+  options:{parse(input:unknown):O}
+  create:(id:string,options:O)=>World
+  restore?:(w:World)=>void
+  released?:(db:DatabaseSync,id:string)=>boolean
+}
 interface Header {id:string;versions:string;options:string;epoch:number;horizon:number;revision:number;spent:number;sealed:number;cursorKey:string}
 interface Checkpoint {revision:number;cause:string;time:number;spent:number;root:string;stateHash:string;eventHash:string}
 interface RecordVersion {kind:string;entity:string;position:number;due:number|null;body:string}
@@ -90,13 +99,25 @@ function snapshot(w:World):Image {
     }
     return Array.isArray(collection)?[]:{}
   }
+  function domain(key:string,value:object) {
+    const result:Data={}
+    for(const [field,v] of Object.entries(value)) result[field]=v&&typeof v==='object'?split(`${key}.${field}`,v):v
+    return result
+  }
   for(const [key,value] of Object.entries(w)) {
     if(key==='events'||key==='spent'||key==='sealed') continue
     if(tables.includes(key)) root[key]=split(key,value)
-    else if(domains.includes(key)) {
-      const domain:Data={}
-      for(const [field,v] of Object.entries(value)) domain[field]=v&&typeof v==='object'?split(`${key}.${field}`,v):v
-      root[key]=domain
+    else if(domains.includes(key)) root[key]=domain(key,value)
+    else if(key==='x'&&w.x) {
+      // Service tables, including immutable physical facts, have their own
+      // intervals. Only scalar service state belongs in each checkpoint root.
+      const extension:Data={}
+      for(const [field,v] of Object.entries(w.x)) {
+        const kind=`x.${field}`
+        extension[field]=!v||typeof v!=='object'?v:
+          Array.isArray(v)||field==='situation'||field==='failed'?split(kind,v):domain(kind,v)
+      }
+      root[key]=extension
     } else root[key]=value
   }
   const body=encode(root),events=w.events.map(e=>JSON.stringify(e))
@@ -114,10 +135,10 @@ function changes(before:Records,after:Records):Delta {
   }
   return {insert,close}
 }
-function compatible(raw:string) {
+function compatible(raw:string,expected:World['versions']) {
   let actual:unknown
   try {actual=JSON.parse(raw)} catch(e){if(!(e instanceof SyntaxError)) throw e}
-  if(!isDeepStrictEqual(actual,versions)) fail('VERSION',`Unsupported Endurance versions: ${raw}`)
+  if(!isDeepStrictEqual(actual,expected)) fail('VERSION',`Unsupported ${expected.world==='endurance/1'?'Endurance':'Expedition'} versions: ${raw}`)
 }
 function continuation(w:World,who:Access,q:Request) {
   return q.tool==='advance_to_decision'&&w.pending!==undefined&&q.args.continuation===w.pending.token&&Object.keys(q.args).length===1&&
@@ -127,7 +148,9 @@ function intervene(db:DatabaseSync,w:World,who:Access,q:Request):Disposition {
   const prior=w.pinned.length
   try {
     if(q.revision!==w.revision) fail('CONFLICT',`Revision conflict; current revision ${w.revision}. Refresh agency_briefing.`)
-    checkEvidence(db,w,q.args.evidence)
+    // Survey citations are instrument record IDs, not raw event numbers.
+    // Their delivered status and scope are checked by the measurement ledger.
+    if(!w.x||q.tool!=='choose_site'&&q.tool!=='estimate_body')checkEvidence(db,w,q.args.evidence)
     const result=apply(w,who,q)
     if(w.pinned.length>prior) checkEvidence(db,w,w.pinned.slice(prior),true)
     return {result}
@@ -137,74 +160,106 @@ function intervene(db:DatabaseSync,w:World,who:Access,q:Request):Disposition {
   }
 }
 
-export class CampaignStore {
-  db:DatabaseSync
-  constructor(ledger:Ledger) {
+export abstract class ProfileStore<O> {
+  readonly db:DatabaseSync
+  private readonly profile:Profile<O>
+  protected constructor(ledger:Ledger,profile:Profile<O>) {
     this.db=ledger.db
-    this.db.exec(schema)
+    this.profile=profile
+  }
+  private prepare(sql:string) {
+    return this.db.prepare(campaignSQL(this.profile.versions,sql))
+  }
+  private requireRelease(id:string) {
+    if(this.profile.released&&!this.profile.released(this.db,id)) fail('SEALED','Holdout truth is sealed until study release')
   }
   private transaction<T>(write:boolean,fn:()=>T):T {
     const nested=this.db.isTransaction
     if(nested&&!write) return fn()
+    const start=write&&commits.hasSubscribers?performance.now():undefined
     this.db.exec(nested?'SAVEPOINT endurance_commit':write?'BEGIN IMMEDIATE':'BEGIN')
     try {
       const value=fn()
       this.db.exec(nested?'RELEASE endurance_commit':'COMMIT')
+      if(start!==undefined)commits.publish(performance.now()-start)
       return value
     } catch(e) {
       this.db.exec(nested?'ROLLBACK TO endurance_commit; RELEASE endurance_commit':'ROLLBACK');throw e
     }
   }
   private header(id:string) {
-    const row=this.db.prepare('SELECT * FROM endurance_worlds WHERE id=?').get(id) as unknown as Header|undefined
+    if(!this.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='endurance_worlds'").get())
+      fail('UNKNOWN_CAMPAIGN','Unknown campaign')
+    const row=this.prepare('SELECT * FROM endurance_worlds WHERE id=?').get(id) as unknown as Header|undefined
     if(!row) fail('UNKNOWN_CAMPAIGN','Unknown campaign')
-    compatible(row.versions)
+    compatible(row.versions,this.profile.versions)
     return row
   }
   private checkpoint(id:string,revision:number) {
-    const row=this.db.prepare('SELECT * FROM endurance_checkpoints WHERE id=? AND revision=?').get(id,revision) as unknown as Checkpoint|undefined
+    const row=this.prepare('SELECT * FROM endurance_checkpoints WHERE id=? AND revision=?').get(id,revision) as unknown as Checkpoint|undefined
     if(!row) fail('REVISION','Unknown checkpoint revision')
     return row
   }
+  assertCompatible(id:string) {
+    this.transaction(false,()=>{
+      const head=this.header(id)
+      if(this.profile.restore) this.load(head)
+      else compatible(JSON.stringify(JSON.parse(this.checkpoint(id,head.revision).root).versions),this.profile.versions)
+    })
+  }
   private load(head:Header,revision=head.revision,retain=false):State {
     const cp=this.checkpoint(head.id,revision),root=decode(cp.root),records:Records=new Map()
-    compatible(JSON.stringify(root.versions))
+    compatible(JSON.stringify(root.versions),this.profile.versions)
     const current=head.revision===revision
-    const rows=this.db.prepare(`SELECT kind,entity,position,due,body FROM endurance_records WHERE id=? AND ${current?'untilRevision IS NULL':
+    const rows=this.prepare(`SELECT kind,entity,position,due,body FROM endurance_records WHERE id=? AND ${current?'untilRevision IS NULL':
       'revision<=? AND (untilRevision IS NULL OR untilRevision>?)'} ORDER BY kind,position`)
     for(const raw of rows.iterate(head.id,...current?[]:[revision,revision])) {
-      const row=raw as unknown as RecordVersion,[domain,field]=row.kind.split('.')
-      const target=field===undefined?root[domain]:root[domain][field]
+      const row=raw as unknown as RecordVersion
+      let target=root
+      for(const field of row.kind.split('.')) {
+        if(!Object.hasOwn(target,field)) fail('RECORD',`Unknown record collection ${row.kind}`)
+        target=target[field]
+      }
       Object.defineProperty(target,row.entity,{value:decode(row.body),enumerable:true,configurable:true,writable:true})
       if(retain) records.set(`${row.kind}/${row.entity}`,row)
     }
     root.spent=current?head.spent:cp.spent;root.sealed=current&&!!head.sealed;root.events=[]
+    this.profile.restore?.(root)
     return {w:root as World,records}
   }
   private save(w:World,image:Image,delta:Delta,cause:string,pins:number) {
-    const close=this.db.prepare('UPDATE endurance_records SET untilRevision=? WHERE id=? AND kind=? AND entity=? AND untilRevision IS NULL')
+    const close=this.prepare('UPDATE endurance_records SET untilRevision=? WHERE id=? AND kind=? AND entity=? AND untilRevision IS NULL')
     for(const r of delta.close) close.run(w.revision,w.id,r.kind,r.entity)
-    const add=this.db.prepare('INSERT INTO endurance_records VALUES(?,?,?,?,?,NULL,?,?)')
+    const add=this.prepare('INSERT INTO endurance_records VALUES(?,?,?,?,?,NULL,?,?)')
     for(const r of delta.insert) add.run(w.id,r.kind,r.entity,r.position,w.revision,r.due,r.body)
     appendEvents(this.db,w,image.events,pins)
-    this.db.prepare('INSERT INTO endurance_checkpoints VALUES(?,?,?,?,?,?,?,?)')
+    this.prepare('INSERT INTO endurance_checkpoints VALUES(?,?,?,?,?,?,?,?)')
       .run(w.id,w.revision,cause,w.now,w.spent,image.root,image.stateHash,image.eventHash)
     w.events.length=0
   }
-  create(options:Options) {
-    const input=JSON.parse(JSON.stringify(optionsSchema.parse(options))),w=create(randomBytes(16).toString('hex'),input),image=snapshot(w)
+  create(options:O) {
+    const body=JSON.stringify(this.profile.options.parse(options))
+    const w=this.profile.create(randomBytes(16).toString('hex'),JSON.parse(body)),image=snapshot(w)
+    compatible(JSON.stringify(w.versions),this.profile.versions)
     return this.transaction(true,()=>{
-      this.db.prepare('INSERT INTO endurance_worlds VALUES(?,?,?,?,?,?,?,?,?)')
-        .run(w.id,JSON.stringify(versions),JSON.stringify(input),w.epoch,w.horizon,w.revision,w.spent,0,randomBytes(32).toString('hex'))
+      // Only allocation may install a schema. Even looking up an unknown ID
+      // on a pre-profile ledger must not create or migrate a single table.
+      this.db.exec(campaignSQL(this.profile.versions,schema))
+      this.prepare('INSERT INTO endurance_worlds VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(w.id,JSON.stringify(this.profile.versions),body,w.epoch,w.horizon,w.revision,w.spent,0,randomBytes(32).toString('hex'))
       this.save(w,image,{close:[],insert:Array.from(image.records.values())},'genesis',0)
       return w
     })
   }
   get(id:string,revision?:number) {
-    return this.transaction(false,()=>this.load(this.header(id),revision).w)
+    return this.transaction(false,()=>{
+      this.requireRelease(id)
+      return this.load(this.header(id),revision).w
+    })
   }
   history(id:string,who:Access|null,opts:HistoryOptions={}) {
     return this.transaction(false,()=>{
+      if(!who) this.requireRelease(id)
       const head=this.header(id)
       return page(this.db,id,head.cursorKey,who,opts,revision=>{
         const {w}=this.load(head,revision)
@@ -219,11 +274,12 @@ export class CampaignStore {
       authority(w,who)
       return {...page(this.db,id,head.cursorKey,who,args,r=>r===undefined||r===w.revision?w:this.load(head,r).w)}
     })
-    const w=this.get(id);authority(w,who)
+    const w=this.transaction(false,()=>this.load(this.header(id)).w)
+    authority(w,who)
     return readTool(w,who,tool,args)
   }
   submit(id:string,who:Access,q:Request):Data {
-    const find=this.db.prepare('SELECT role,payload,disposition FROM endurance_requests WHERE id=? AND actor=? AND lease=? AND token=?')
+    const lookup='SELECT role,payload,disposition FROM endurance_requests WHERE id=? AND actor=? AND lease=? AND token=?'
     const key=[id,who.actor,who.grant,q.key],payload=JSON.stringify(q)
     // In-process callers and stdio must execute the exact same wire value.
     // In particular, a computed -0 in a maneuver becomes +0 in a JSON trace.
@@ -231,10 +287,11 @@ export class CampaignStore {
     // Computation runs without a writer lock. On a lost CAS, re-evaluate only
     // against the newly committed revision (including lease changes and retries).
     for(;;) {
-      const {head,w,records,known}=this.transaction(false,()=>{
+      const {head,w,records,known,find}=this.transaction(false,()=>{
         const head=this.header(id),state=this.load(head,undefined,true)
         authority(state.w,who)
-        return {head,...state,known:find.get(...key)}
+        const find=this.prepare(lookup)
+        return {head,...state,known:find.get(...key),find}
       })
       const charge=+!continuation(w,who,q),pins=w.pinned.length
       let disposition:Disposition|undefined,image:Image|undefined,delta:Delta|undefined
@@ -254,14 +311,14 @@ export class CampaignStore {
         if(prior) {
           if(prior.role!==who.role||!isDeepStrictEqual(JSON.parse(String(prior.payload)),JSON.parse(payload)))
             fail('KEY_REUSE','A key identifies the original operation, payload and revision')
-          if(!current.sealed) this.db.prepare('UPDATE endurance_requests SET retries=retries+1 WHERE id=? AND actor=? AND lease=? AND token=?').run(...key)
+          if(!current.sealed) this.prepare('UPDATE endurance_requests SET retries=retries+1 WHERE id=? AND actor=? AND lease=? AND token=?').run(...key)
           return String(prior.disposition)
         }
         const receipt=JSON.stringify(disposition)
-        if(!this.db.prepare(`UPDATE endurance_worlds SET revision=?,spent=spent+? WHERE id=? AND revision=? AND spent=? AND sealed=0`)
+        if(!this.prepare(`UPDATE endurance_worlds SET revision=?,spent=spent+? WHERE id=? AND revision=? AND spent=? AND sealed=0`)
           .run(image?w.revision:head.revision,charge,id,head.revision,head.spent).changes) fail('CONFLICT','Campaign revision changed')
         if(image) this.save(w,image,delta!,'request',pins)
-        this.db.prepare(`INSERT INTO endurance_requests(id,actor,role,lease,token,payload,disposition,revision,accepted,charge)
+        this.prepare(`INSERT INTO endurance_requests(id,actor,role,lease,token,payload,disposition,revision,accepted,charge)
           VALUES(?,?,?,?,?,?,?,?,?,?)`).run(id,who.actor,who.role,who.grant,q.key,payload,receipt,head.revision,+!!image,charge)
         return receipt
       })
@@ -272,20 +329,20 @@ export class CampaignStore {
     }
   }
   idle(id:string) {
-    // A control has a single terminal checkpoint. An active assignment's
-    // unassisted tail persists each 30-day slice, including a recovery point.
+    this.requireRelease(id)
+    // The engine chooses the evaluator slices; each is a recovery point.
     let finished=false
     while(!finished)finished=this.advanceEvaluator(id)
   }
   private advanceEvaluator(id:string) {
     const {w,records}=this.transaction(false,()=>this.load(this.header(id),undefined,true))
-    if(w.idle||w.sealed||w.now>=w.horizon||(!w.autonomous&&(w.spent||w.revision))) fail('IDLE','Require an untouched campaign or the autonomous cutoff')
+    if(w.sealed||w.now>=w.horizon||(!w.autonomous&&!w.idle&&(w.spent||w.revision))) fail('IDLE','Require an untouched campaign or the autonomous cutoff')
     const revision=w.revision,pins=w.pinned.length
     idle(w);w.revision=revision+1
     const image=snapshot(w),delta=changes(records,image.records)
     this.transaction(true,()=>{
       this.header(id)
-      if(!this.db.prepare('UPDATE endurance_worlds SET revision=? WHERE id=? AND revision=? AND spent=? AND sealed=0')
+      if(!this.prepare('UPDATE endurance_worlds SET revision=? WHERE id=? AND revision=? AND spent=? AND sealed=0')
         .run(w.revision,id,revision,w.spent).changes) fail('CONFLICT','Campaign changed while advancing evaluator control')
       this.save(w,image,delta,'idle',pins)
     })
@@ -293,41 +350,49 @@ export class CampaignStore {
   }
   seal(id:string) {
     this.transaction(true,()=>{
-      this.header(id)
-      this.db.prepare('UPDATE endurance_worlds SET sealed=1 WHERE id=?').run(id)
+      this.requireRelease(id)
+      this.assertCompatible(id)
+      this.prepare('UPDATE endurance_worlds SET sealed=1 WHERE id=?').run(id)
     })
   }
   report(id:string):Data {
     return this.transaction(false,()=>{
-      const w=this.get(id)
-      const participants=this.db.prepare(`SELECT actor,role,sum(accepted) AS writes,sum(charge) AS attempts,
+      this.requireRelease(id)
+      const head=this.header(id),{w}=this.load(head)
+      const participants=this.prepare(`SELECT actor,role,sum(accepted) AS writes,sum(charge) AS attempts,
         sum(1-accepted) AS rejections,sum(retries) AS retries FROM endurance_requests WHERE id=? GROUP BY actor,role ORDER BY actor,role`).all(id)
       const tools=this.db.prepare(`SELECT actor,tool,count(*) AS requests,count(error) AS errors,round(sum(ms),3) AS elapsedMs,sum(bytes) AS responseBytes
         FROM requests WHERE id=? GROUP BY actor,tool ORDER BY actor,tool`).all(id)
-      return {...report(w),id,revision:w.revision,time:w.now,options:w.options,mission:w.mission,versions:w.versions,
+      return {...report(w),id,revision:w.revision,time:w.now,options:w.x?JSON.parse(head.options):w.options,mission:w.mission,versions:w.versions,
         outcome:w.outcome,reason:w.reason,attempts:w.spent,remaining:w.budget-w.spent,idle:w.idle,sealed:w.sealed,participants,tools}
     })
   }
   trace(id:string) {
     return this.transaction(false,()=>{
+      this.requireRelease(id)
       const h=this.header(id)
-      const checkpoints=this.db.prepare('SELECT revision,cause,time,spent,root,stateHash,eventHash FROM endurance_checkpoints WHERE id=? ORDER BY revision').all(id)
-      const records=this.db.prepare('SELECT kind,entity,revision,untilRevision,position,due,body FROM endurance_records WHERE id=? ORDER BY revision,kind,position').all(id)
-      const requests=this.db.prepare('SELECT * FROM endurance_requests WHERE id=? ORDER BY entry').all(id) as unknown as Entry[]
-      const events=this.db.prepare('SELECT event FROM endurance_events WHERE id=? ORDER BY ordinal').all(id).map(r=>JSON.parse(String(r.event)) as Event)
+      const checkpoints=this.prepare('SELECT revision,cause,time,spent,root,stateHash,eventHash FROM endurance_checkpoints WHERE id=? ORDER BY revision').all(id)
+      const records=this.prepare('SELECT kind,entity,revision,untilRevision,position,due,body FROM endurance_records WHERE id=? ORDER BY revision,kind,position').all(id)
+      const requests=this.prepare('SELECT * FROM endurance_requests WHERE id=? ORDER BY entry').all(id) as unknown as Entry[]
+      const events=this.prepare('SELECT event FROM endurance_events WHERE id=? ORDER BY ordinal').all(id).map(r=>JSON.parse(String(r.event)) as Event)
       return {id,versions:JSON.parse(h.versions),options:JSON.parse(h.options),epoch:h.epoch,horizon:h.horizon,revision:h.revision,
         attempts:h.spent,sealed:!!h.sealed,checkpoints,records,events,requests:requests.map(r=>({...r,payload:JSON.parse(r.payload),disposition:JSON.parse(r.disposition)}))}
     })
   }
   replay(id:string,fromRevision=0):Replay {
     return this.transaction(false,()=>{
+      this.requireRelease(id)
       const h=this.header(id),db=this.db
       const start=this.checkpoint(id,fromRevision)
       const initial=fromRevision?this.load(h,fromRevision,true):undefined
-      const w=initial?.w??create(id,JSON.parse(h.options))
+      // A valid decoded body alone does not certify the materialized boundary:
+      // position and due indexes can be corrupted independently of the payload.
+      if(initial&&hashState(start.root,initial.records)!==start.stateHash)
+        return {matched:false,revision:fromRevision,divergence:'stored state'}
+      const w=initial?.w??this.profile.create(id,JSON.parse(h.options))
       let previous:Records=new Map()
-      const inserts=db.prepare('SELECT kind,entity,position,due,body FROM endurance_records WHERE id=? AND revision=?')
-      const closes=db.prepare('SELECT kind,entity FROM endurance_records WHERE id=? AND untilRevision=?')
+      const inserts=this.prepare('SELECT kind,entity,position,due,body FROM endurance_records WHERE id=? AND revision=?')
+      const closes=this.prepare('SELECT kind,entity FROM endurance_records WHERE id=? AND untilRevision=?')
       if(initial) {w.spent=start.spent;w.sealed=false}
       const diverged=(divergence:string,event?:number):Replay=>({matched:false,revision:w.revision,divergence,event})
       if(w.epoch!==h.epoch||w.horizon!==h.horizon) return diverged('manifest')
@@ -347,10 +412,12 @@ export class CampaignStore {
           if(removed.some(r=>!closing.has(`${r.kind}/${r.entity}`))) return diverged('record interval')
         }
         previous=image.records
-        const rows=db.prepare('SELECT event FROM endurance_events WHERE id=? AND revision=? ORDER BY ordinal').iterate(id,w.revision)
+        const rows=this.prepare('SELECT ordinal,private,seq,tag,time,event FROM endurance_events WHERE id=? AND revision=? ORDER BY ordinal').iterate(id,w.revision)
         const hash=createHash('sha256');let n=0
         for(const row of rows) {
-          if(!restored&&image.events[n]!==row.event) return diverged('event',n+1)
+          const event=w.events[n]
+          if(!restored&&(image.events[n]!==row.event||row.ordinal!==w.seq+w.privateSeq-image.events.length+n+1||
+              row.private!==+!!event.private||row.seq!==event.seq||row.tag!==event.tag||row.time!==event.time)) return diverged('event',n+1)
           hash.update(String(row.event)).update('\n');n++
         }
         if(!restored&&n!==image.events.length||cp.eventHash!==hash.digest('hex')) return diverged('event',n+1)
@@ -358,7 +425,7 @@ export class CampaignStore {
       }
       let mismatch=check(initial?start.cause:'genesis',!!initial)
       if(mismatch) return mismatch
-      const rows=db.prepare('SELECT * FROM endurance_requests WHERE id=? AND revision>=? ORDER BY entry').iterate(id,fromRevision)
+      const rows=this.prepare('SELECT * FROM endurance_requests WHERE id=? AND revision>=? ORDER BY entry').iterate(id,fromRevision)
       for(const row of rows) {
         const entry=row as unknown as Entry,who={actor:entry.actor,role:entry.role,grant:entry.lease},q:Request=JSON.parse(entry.payload)
         if(entry.revision!==w.revision||entry.token!==q.key||entry.charge!==+!continuation(w,who,q)||w.spent+entry.charge>w.budget||w.autonomous||w.idle)
@@ -380,5 +447,11 @@ export class CampaignStore {
       if(hashState(last.root,final.records)!==last.stateHash) return diverged('stored state')
       return {matched:true,revision:w.revision}
     })
+  }
+}
+
+export class CampaignStore extends ProfileStore<Options> {
+  constructor(ledger:Ledger) {
+    super(ledger,{versions,options:optionsSchema,create})
   }
 }

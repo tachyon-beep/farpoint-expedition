@@ -93,23 +93,21 @@ function review(store: CampaignStore, id: string, role: Role | 'operator', route
   return { revision, time: w.now, record }
 }
 
-async function assets() {
+/** Fixed entry points only. Never serve the source tree, a manifest or source maps. */
+export async function reviewServer(profile: 'endurance' | 'expedition', privateURL: boolean,
+    allowed: () => boolean, respond: (route: string, params: URLSearchParams) => unknown, operatorUI = false) {
   const web = resolve(import.meta.dirname, '../../web')
-  const [bundle, html, css] = await Promise.all([
-    build({ entryPoints: [resolve(web, 'endurance.ts')], bundle: true, minify: true, format: 'esm', target: 'es2022', write: false }),
-    readFile(resolve(web, 'endurance.html')), readFile(resolve(web, 'endurance.css')),
+  const [bundle, html, css, extra] = await Promise.all([
+    build({ entryPoints: [resolve(web, `${profile}.ts`)], bundle: true, minify: true, format: 'esm', target: 'es2022', write: false,
+      define: { OPERATOR_UI: String(operatorUI) } }),
+    readFile(resolve(web, `${profile}.html`)), readFile(resolve(web, 'endurance.css')),
+    profile === 'expedition' ? readFile(resolve(web, 'expedition.css')) : undefined,
   ])
-  return new Map<string, [string, Uint8Array]>([
-    ['', ['text/html', html]], ['endurance.css', ['text/css', css]],
-    ['endurance.js', ['text/javascript', bundle.outputFiles[0].contents]],
+  const files = new Map<string, [string, Uint8Array]>([
+    ['', ['text/html', html]], [`${profile}.css`, ['text/css', extra ? Buffer.concat([css, extra]) : css]],
+    [`${profile}.js`, ['text/javascript', bundle.outputFiles[0].contents]],
   ])
-}
-
-/** One immutable assignment per listener. Operator links are private to that launch. */
-export async function observer(store: CampaignStore, id: string, role: Role | 'operator') {
-  perspective.parse(role)
-  const base = role === 'operator' ? `/${randomBytes(24).toString('base64url')}/` : '/'
-  const files = await assets()
+  const base = privateURL ? `/${randomBytes(24).toString('base64url')}/` : '/'
   const server = createServer((req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -126,14 +124,13 @@ export async function observer(store: CampaignStore, id: string, role: Role | 'o
     try {
       const url = new URL(req.url, `http://${host}`)
       if (url.host !== host || !url.pathname.startsWith(base)) return deny(403)
-      if (role === 'operator' && !truthReleased(store.db, id)) return deny(403)
+      if (!allowed()) return deny(403)
       const route = url.pathname.slice(base.length), file = files.get(route)
       if (file && !url.search) {
         res.writeHead(200, { 'Content-Type': `${file[0]}; charset=utf-8` })
         res.end(file[1]); return
       }
-      if (!['view', 'journal', 'shipment', 'plan'].includes(route)) return deny(403)
-      const data = JSON.stringify(review(store, id, role, route, url.searchParams))
+      const data = JSON.stringify(respond(route, url.searchParams))
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(data)
     } catch {
@@ -142,6 +139,15 @@ export async function observer(store: CampaignStore, id: string, role: Role | 'o
     }
   })
   return { server, base }
+}
+
+/** One immutable assignment per listener. Operator links are private to that launch. */
+export async function observer(store: CampaignStore, id: string, role: Role | 'operator') {
+  perspective.parse(role)
+  return reviewServer('endurance', role === 'operator', () => role !== 'operator' || truthReleased(store.db, id), (route, params) => {
+    if (!['view', 'journal', 'shipment', 'plan'].includes(route)) throw new Error('Unknown route')
+    return review(store, id, role, route, params)
+  })
 }
 
 if (import.meta.main) {

@@ -56,6 +56,7 @@ export function reserve(w:World,a:Asset,r:string,n:number,expires:number,owner:s
 function claimAt(w:World,a:Asset,id:string,who?:Access) {
   const c=w.custody.claims[id]
   if(!c||c.asset!==a.id||c.state!=='confirmed') fail('CLAIM','No such outstanding local claim')
+  if(w.x&&who&&c.owner.startsWith('market:'))fail('OWNER','Third-party market escrow')
   if(who&&c.owner!==who.actor&&who.role!=='director'&&who.role!=='solo') {
     const previous=c.grant?w.grants[c.grant]:undefined
     if(!previous||previous.role!==who.role||previous.until>w.now) fail('OWNER','Reservation belongs to another owner')
@@ -228,10 +229,14 @@ function pump(w:World,x:Transfer,dt:number) {
   // retained across ticks, but never credited as a fraction of an item.
   const rate=throughput(w,x), available=c?c.remaining:quantity(a,r)
   if(!rate||!available) return finish(w,x,'Supply or equipment unavailable')
-  const work=Math.min(x.amount*unit,x.workKg+dt*rate,(x.delivered+available)*unit)
+  // Exact milligram clock at nominal kg/s: fractional calendar cuts must
+  // not push a paid item into the following microsecond.
+  const accumulated=x.workKg+dt*rate
+  const work=Math.min(x.amount*unit,w.x&&rate===1?tick(accumulated):accumulated,(x.delivered+available)*unit)
   const target=work*whPerKg,wh=Math.min(a.power.charge,Math.max(0,target-x.energyWh))
   const paid=x.energyWh+wh>=target-1e-12?work:(x.energyWh+wh)/whPerKg
-  const amount=fit(r,Math.min(x.remaining,available,Math.max(0,paid/unit-x.delivered)))
+  const earned=Math.max(0,paid/unit-x.delivered)
+  const amount=fit(r,Math.min(x.remaining,available,earned)+(w.x?1e-10:0))
   const first=!x.energyWh
   discharge(w,a,wh);x.energyWh+=wh;x.workKg=paid
   if(catalog[r].interface!=='cargo') duty(w,a,'pump',wh/(whPerKg*rate),amount*unit,first)
@@ -253,7 +258,7 @@ function pump(w:World,x:Transfer,dt:number) {
   if(!x.remaining) return finish(w,x)
   if(!a.power.charge||x.energyWh+1e-10<target) return finish(w,x,'Power exhausted')
   if(c&&(!c.remaining||c.expires<=w.now)) return finish(w,x,'Reservation exhausted or expired')
-  if(available<amount+1/MG||work>=x.amount*unit) finish(w,x,'Supply interrupted')
+  if(available-amount<1/MG-1e-10&&w.x||!w.x&&available<amount+1/MG||work>=x.amount*unit) finish(w,x,'Supply interrupted')
 }
 export function limit(w:World) {
   let next=Infinity
@@ -267,7 +272,8 @@ export function limit(w:World) {
     const rate=throughput(w,x)
     if(rate) {
       const duration=Math.min(target*unit-x.workKg,a.power.charge/whPerKg)/rate
-      next=Math.min(next,tick(w.now+Math.max(1,Math.ceil(duration*MG))/MG))
+      const micros=w.x&&rate===1?Math.round(duration*MG):Math.ceil(duration*MG)
+      next=Math.min(next,tick(w.now+Math.max(1,micros)/MG))
       if(catalog[x.resource].interface!=='cargo') next=Math.min(next,tick(w.now+dutyLimit(w,a,'pump',rate)))
     }
   }

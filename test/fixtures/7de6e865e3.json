@@ -1,0 +1,33 @@
+{
+  "release": "7de6e865e36b2ca65d6fd713a81c29014f074a32",
+  "node": "v24.24.0",
+  "runtime": "linux-x64",
+  "sqlite": "3.54.1",
+  "sha256": "5a15d406808f70f28f22510ccb4355cc68afacb07938d049ed21a118f85cc66a",
+  "recordings": {
+    "flight": {
+      "id": "697464eb359c8fa0",
+      "revision": 1
+    },
+    "darkstar": {
+      "id": "59701384c3ad9034",
+      "revision": 1
+    },
+    "operations": {
+      "id": "94f1c7e8fe676aa5",
+      "version": "ops/1",
+      "revision": 2
+    },
+    "endurance": {
+      "id": "ae404796f9184f5d763cf29226be0129",
+      "versions": {
+        "world": "endurance/1",
+        "rules": 1,
+        "physics": 1,
+        "evidence": 1,
+        "protocol": 1
+      },
+      "revision": 2
+    }
+  }
+}

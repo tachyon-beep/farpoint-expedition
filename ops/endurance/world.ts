@@ -56,8 +56,12 @@ export function addAsset(w:World,config:Setup):Asset {
   f.body=b.id;f.t=tick(w.epoch+w.now)
   f.env={seed:w.options.seed,brake:false,lift:0,bank:0,gear:false,damaged:false,maxMach:0,maxLoad:0,released:0}
   const parked=kind==='site'||config.altitude===0
-  const radius=b.radius+(parked?elevation(b.id,lat,lon):config.altitude??160000)
+  if(w.x&&parked&&!w.x.system.fields[b.id].solid)fail('BODY','Non-landable body')
+  const nominal=w.x?Math.min(160000,(b.soi-b.radius)/2):160000
+  const radius=b.radius+(parked?elevation(b.id,lat,lon):config.altitude??nominal)
   const speed=Math.sqrt(b.mu/radius), angle=parked?lon*DEG+spin(b)*f.t:(config.phase??0)+w.now*speed/radius
+  if(w.x&&!parked&&(radius>=b.soi||radius<=b.radius+elevation(b.id,0,(angle-spin(b)*f.t)/DEG)))
+    fail('BODY','Initial orbit must clear the surface and remain inside the sphere of influence')
   const cos=Math.cos(angle),sin=Math.sin(angle),phi=parked?lat*DEG:0
   f.r=scale([cos*Math.cos(phi),sin*Math.cos(phi),Math.sin(phi)],radius)
   f.v=parked?groundVelocity(b,f.r):[-speed*sin,speed*cos,0]

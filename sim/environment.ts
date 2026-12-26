@@ -1,6 +1,7 @@
 import type { FrontierAction, Weather } from './frontier.ts'
 import { clamp, DEG, dot, norm, scale, sub } from './math.ts'
 import { bodies, ephemeris, railSystem } from './orbit.ts'
+import { currentSystem } from './system.ts'
 import { mass } from './flight.ts'
 import type { Body, Flight, Vec } from './types.ts'
 
@@ -23,11 +24,14 @@ const relief: Record<string, [number, number, string, string, string]> = {
 // Sample in body-fixed Cartesian coordinates so the map has neither a
 // longitude seam nor a pole singularity. Long swells break into shorter ridges.
 export function elevation(body: string, lat: number, lon: number): number {
-  const region = relief[body]
-  if (!region) return 0
-  const [height, phase] = region
+  const field = currentSystem()?.fields[body], region = relief[body]
+  const height = field?.relief ?? region?.[0]
+  if (!height) return 0
+  const phase = field?.terrain ?? region[1]
   const z = Math.sin(lat * DEG)
-  const belt = body === 'haven' ? clamp((Math.abs(z) - .015) / .14, 0, 1) : 1
+  const belt = field && (body === 'haven' || body === 'lune')
+    ? clamp((Math.abs(z)-Math.sin(5*DEG))/.14,0,1)
+    : body === 'haven' ? clamp((Math.abs(z) - .015) / .14, 0, 1) : 1
   if (!belt) return 0
   const c = Math.cos(lat * DEG), x = c * Math.cos(lon * DEG), y = c * Math.sin(lon * DEG)
   const swell = Math.sin(4*x + 3*y - 2*z + phase) * Math.cos(5*y + 4*z - phase)
@@ -46,8 +50,9 @@ function regionAt(body: string, lat: number, height: number): string {
     if (Math.abs(lat) > 72) return 'Polar ice'
     if (height < 10) return 'Equatorial flats'
   }
-  const region = relief[body]
-  const ratio = height / region[0]
+  const region = relief[body], field = currentSystem()?.fields[body]
+  const ratio = height / (field?.relief ?? region[0])
+  if (!region) return ratio < .4 ? 'Regolith' : ratio < .6 ? 'Broken crust' : 'Exposed rock'
   return region[ratio < .4 ? 2 : ratio < .6 ? 3 : 4]
 }
 
@@ -107,7 +112,7 @@ export function windAt(b: Body, r: Vec, radius: number, t: number, seed: number)
   const lat = Math.asin(clamp(r[2] / radius, -1, 1))
   const lon = longitude(b, r, t)
   const radar = Math.max(0, altitude - elevation(b.id, lat / DEG, lon))
-  const phase = TAU * (Math.imul(seed, 2654435761) >>> 0) / 2**32
+  const phase = TAU * (Math.imul(currentSystem()?.fields[b.id].weather ?? seed, 2654435761) >>> 0) / 2**32
   const wave = 3 * lon * DEG + phase + t / 720
   const h = radar / b.scaleHeight
   const jet = h * Math.exp(1 - h)
@@ -132,7 +137,7 @@ export function season(b: Body, t: number, mode: 'perturbed' | 'patched' = 'pert
 // Same phase field for wind, atmospheric density and suspended dust. The
 // travelling front fades at the poles where local longitude is ill-defined.
 function front(f: Flight, b: Body, r: Vec, radius: number, t: number) {
-  const phase = TAU * (Math.imul(f.precision!.seed, 2246822519) >>> 0) / 2**32
+  const phase = TAU * (Math.imul(currentSystem()?.fields[b.id].weather ?? f.precision!.seed, 2246822519) >>> 0) / 2**32
   const z = r[2]/radius, lon = longitude(b, r, t) * DEG
   const seasonal = z*Math.sin(season(b, t)*DEG)
   return .4*seasonal + .6*Math.sin(phase + t/3100 + 2*lon + 3*z) * (1-z*z)
@@ -168,7 +173,7 @@ export function windFor(f: Flight, b: Body, r: Vec, radius: number, t: number): 
 export function groundRating(f: Flight, b: Body, slope?: number) {
   const radius = norm(f.r), z = f.r[2]/radius, lon = longitude(b,f.r,f.t)*DEG
   slope ??= slopeAt(b,Math.asin(clamp(z,-1,1))/DEG,lon/DEG)
-  const phase = TAU * (Math.imul(f.precision?.seed ?? 0, 3266489917) >>> 0) / 2**32
+  const phase = currentSystem()?.fields[b.id].geology ?? TAU * (Math.imul(f.precision?.seed ?? 0, 3266489917) >>> 0) / 2**32
   const soil = .5 + .5*Math.sin(phase + 13*z + 9*Math.cos(lon)*(1-z*z))
   const icy = b.id === 'rime' || b.id === 'calyx' || (b.id === 'haven' && Math.abs(z) > .95)
   // Pa allowable pad pressure; friction is progressively spent resisting
@@ -189,12 +194,13 @@ export function weather(f: Flight): Weather {
   const air = sub(sub(f.v, groundVelocity(b, f.r)), wind)
   const rho = airDensity(f,b,f.r,r,f.t)
   const sound = soundSpeed(b, rho ? Math.min(altitude, b.atmosphere-1) : altitude), airspeed = sound ? norm(air) : 0
+  const solid = currentSystem()?.fields[b.id].solid ?? true
   const support = f.precision?.mode === 'perturbed' ? Math.sqrt(groundRating(f,b,slope).traction) : 1
   return {
     elevation: height, radar: Math.max(0, altitude - height), slope, biome: regionAt(b.id, lat, height),
     wind, airspeed, mach: sound ? airspeed / sound : 0, soundSpeed: sound,
     angleOfAttack: airspeed ? Math.acos(clamp(dot(f.axis, air) / airspeed, -1, 1)) / DEG : 0,
-    heatFlux: heatFlux(rho, airspeed), safeSpeed: support * Math.max(2, limit - .2 * Math.max(0, slope - 5)),
+    heatFlux: heatFlux(rho, airspeed), safeSpeed: solid ? support * Math.max(2, limit - .2 * Math.max(0, slope - 5)) : 0,
   }
 }
 

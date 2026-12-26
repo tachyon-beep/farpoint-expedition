@@ -8,6 +8,7 @@ import { count, idle, meter, network, operating, powerLimit, powerStep, recharge
 import { acceptance, batteryKit, craft, massOf, modules, recipes, type Module, type Recipe, type RecipeId } from './recipes.ts'
 import { duty, dutyLimit, factor } from './reliability.ts'
 import { addAsset, connect } from './world.ts'
+import { profile } from '../expedition/bridge.ts'
 export { recipes }
 
 interface Deposit {key:string;ice:number;ore:number;bearing:number;fraction:number}
@@ -44,6 +45,7 @@ export function deposit(w:World,a:Asset):Deposit {
   const f=a.flight,b=bodies[f.body],r=b.radius
   const latitude=a.kind==='site'?a.lat:Math.atan2(f.r[2],Math.hypot(f.r[0],f.r[1]))/DEG
   const longitude=a.kind==='site'?a.lon:(Math.atan2(f.r[1],f.r[0])-spin(b)*f.t)/DEG
+  if(w.x)return profile().survey.depositAt(w,b.id,latitude,longitude)
   const rows=Math.round(Math.PI*r/2000),row=Math.round(latitude*rows/90)
   const columns=Math.max(1,2*Math.round(Math.PI*r*Math.cos(row*Math.PI/(2*rows))/1000))
   const column=(Math.round(longitude*columns/360)%columns+columns)%columns
@@ -70,10 +72,15 @@ function labor(w:World,a:Asset){
 }
 function reserved(w:World,a:Asset,machine?:string){
   let n=(!machine||machine==='workshop')?w.industry.maintenance[a.id]??0:0
+  if(w.x&&((machine==='refinery'&&profile().research.refineryInUse(w,a.id))||(machine==='drill'&&profile().survey.drillInUse(w,a.id))))n++
   for(const j of w.industry.jobs)if(j.asset===a.id&&j.held&&(!machine||j.machine===machine))n++
   return n
 }
 export function staff(w:World,a:Asset){
+  if(w.x){
+    const {qualified,freeRobots}=profile().labor
+    return Math.max(0,Math.min(qualified(w,a.id,'engineer')+freeRobots(w,a.id),count(a,'workshop')-reserved(w,a,'workshop')))
+  }
   return Math.max(0,Math.min(labor(w,a)-reserved(w,a),count(a,'workshop')-reserved(w,a,'workshop')))
 }
 export function maintain(w:World,a:Asset,delta:1|-1){
@@ -81,7 +88,7 @@ export function maintain(w:World,a:Asset,delta:1|-1){
 }
 export function service(w:World,a:Asset,module:string):boolean {
   if(!operating(w,a,module)||a.power.outage)return false
-  if(module==='workshop'&&labor(w,a)<(w.industry.maintenance[a.id]??0))return false
+  if(!w.x&&module==='workshop'&&labor(w,a)<(w.industry.maintenance[a.id]??0))return false
   if(a.kind==='ship')return a.power.charge>0
   return w.industry.sites[a.id].dispatch.services.includes(module)
 }
@@ -93,8 +100,9 @@ function bus(w:World,grid:Grid,loads:Load[]){
   // starts on a different node drawing from the same feeder.
   for(const {a,d} of grid.values()){
     const n=a.ship.crew.length,p=a.flight.plant!
+    const heat=w.x&&w.industry.sites[a.id].meter.dark?80:0
     if(n&&p.bus.life&&p.bus.coolant&&!p.faults.coolant&&operating(w,a,'habitat')&&factor(w,a,'filter')>0&&n<=4*count(a,'habitat')
-      &&!request(grid,a,120+100*n,120+180*n))d.services.push('habitat')
+      &&!request(grid,a,120+100*n+heat,120+180*n))d.services.push('habitat')
   }
   for(const {a,d} of grid.values()){
     const plant=a.flight.plant!,site=w.industry.sites[a.id]
@@ -120,6 +128,7 @@ function bus(w:World,grid:Grid,loads:Load[]){
   }
 }
 function state(w:World,j:Work,next:State,reason=''){
+  if(w.x&&next!=='active'&&next!=='reserved')profile().labor.release(w,j.id)
   if(j.state===next&&j.reason===reason)return
   j.state=next;j.reason=reason
   emit(w,j.asset,'work_state',{id:j.id,recipe:j.recipe,state:next,reason,done:j.done,progress:j.progress,spentWh:j.spentWh})
@@ -129,7 +138,7 @@ function check(w:World,a:Asset,j:Work,r:Recipe){
   if(a.suspended)return 'safety stop'
   if(!service(w,a,j.machine))return j.machine+' offline'
   if(reserved(w,a,j.machine)+Number(!j.held)>count(a,j.machine))return j.machine+' berth'
-  if(reserved(w,a)+Number(!j.held)>labor(w,a))return 'supervision'
+  if(!w.x&&reserved(w,a)+Number(!j.held)>labor(w,a))return 'supervision'
   if(r.deposit||j.recipe==='survey'){
     if(a.kind!=='site')return 'surface claim'
     if(r.deposit&&!j.held){
@@ -185,7 +194,7 @@ function begin(w:World,a:Asset,j:Work,r:Recipe){
     const source=deposit(w,a)
     j.mass=r.output[r.deposit];source[r.deposit]-=j.mass
     source.fraction=source.ice/Math.max(1,source.ice+source.ore)
-    emit(w,a.id,'excavation',{id:j.id,claim:source.key,resource:r.deposit,kg:j.mass})
+    emit(w,a.id,'excavation',{id:j.id,claim:w.x?a.id:source.key,resource:r.deposit,kg:j.mass})
   }
   for(const resource in j.input)take(w,a,resource,j.input[resource],'work:'+j.id,undefined,j.batch)
   hold(w,a,j.batch,j.mass,Math.max(j.mass,massOf(r.output)))
@@ -196,7 +205,8 @@ function run(w:World,grid:Grid,a:Asset,j:Work){
   const r:Recipe=recipes[j.recipe],test=j.commissioning?acceptance(j.module!):undefined
   const surge=j.startup>EPS?r.surge:0
   j.watts=test?.watts??r.watts+surge;j.heat=test?.heat??r.heat+surge
-  const reason=check(w,a,j,r)||request(grid,a,j.watts,j.heat)
+  const skilled=j.recipe==='install'||j.recipe==='remove'||j.recipe==='assemble'
+  const reason=check(w,a,j,r)||(w.x&&!profile().labor.reserveWorkshop(w,a.id,j.id,skilled?'engineer':'industrial')?'supervision':'')||request(grid,a,j.watts,j.heat)
   if(reason){
     if(j.commissioning){
       j.progress=0;j.held=false;j.paused=true
@@ -238,6 +248,7 @@ export function due(w:World){
       if(!request(grid,a,watts,watts))grid.get(a.id)!.d.services.push(module)
     }
   }
+  if(w.x){profile().research.reservePower(w,grid);profile().yard.reservePower(w,grid);profile().shoreDispatch(w,grid)}
   recharge(w,grid)
 }
 export function limit(w:World){
@@ -303,7 +314,7 @@ function finish(w:World,a:Asset,j:Work){
     emit(w,a.id,'commissioned',{id:j.id,module,kg:j.mass})
   }else{
     hold(w,a,j.batch,0,0)
-    if(j.recipe==='survey')emit(w,a.id,'terrain_survey',{id:j.id,...survey(w,a)})
+    if(j.recipe==='survey')emit(w,a.id,'terrain_survey',{id:j.id,...publicSurvey(w,a,survey(w,a))})
     if(j.recipe==='transfer_battery')transferPack(w,a,j)
     if(j.recipe==='remove'){
       // Removed units remain physically attached but isolated. Their mass,
@@ -341,7 +352,7 @@ export function advance(w:World,dt:number){
     if(a.status==='operational')powerStep(w,a,dt)
   }
   for(const j of w.industry.jobs){
-    if(j.state!=='active')continue
+    if(j.state!=='active'||w.x&&!profile().labor.staffed(w,j.id))continue
     const a=w.assets[j.asset],r=recipes[j.recipe]
     if(a.status!=='operational')continue
     j.progress+=dt*j.rate;j.startup=Math.max(0,j.startup-dt)
@@ -369,10 +380,14 @@ function submit(w:World,a:Asset,owner:string,recipe:RecipeId,opts:{module?:Modul
   emit(w,a.id,'work_requested',{id:j.id,owner,recipe,module,count:j.count,at:j.at,priority:j.priority})
   return {id:j.id,state:j.state}
 }
+function publicSurvey(w:World,a:Asset,s:Deposit){
+  // The extraction address encodes the unmeasured radius in its grid spacing.
+  return {...s,key:w.x?a.id:s.key}
+}
 export function snapshot(w:World,a:Asset){
   const s=w.industry.sites[a.id]
   if(!s)return {packs:w.industry.packs[a.id]?.map(p=>({...p}))??[]}
-  return {meter:{...s.meter},dispatch:{...s.dispatch,services:[...s.dispatch.services]},survey:s.survey&&{...s.survey},
+  return {meter:{...s.meter},dispatch:{...s.dispatch,services:[...s.dispatch.services]},survey:s.survey&&publicSurvey(w,a,s.survey),
     priority:{...s.priority},made:w.checks[a.id+':made'],staff:staff(w,a),
     jobs:w.industry.jobs.filter(j=>j.asset===a.id&&!closed(j)).map(j=>({...j})),
     feeders:w.industry.feeders.filter(e=>e.from===a.id||e.to===a.id).map(e=>({...e}))}

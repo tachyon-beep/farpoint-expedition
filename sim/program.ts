@@ -73,7 +73,12 @@ export type ProgramAction = MechanicAction | SurfaceAction
 export function count(f: Flight, kind: ModuleKind) {
   let n = 0
   for (const mod of f.design.build?.modules ?? []) if (mod.kind === kind) n++
-  if (n && f.rig) for (const p of f.rig.parts) if (p.kind === kind && p.failed) n--
+  if (n && f.rig) for (const p of f.rig.parts) if (p.kind === kind) {
+    const circuit=f.rig.hull?.mounts[p.id]
+    if (circuit && kind==='brace' && !p.id.startsWith('module:')) continue
+    if (p.failed || circuit && kind!=='brace' && kind!=='cabin' && kind!=='hopper' && kind!=='wing' &&
+        (!circuit.linked || !circuit.powered)) n--
+  }
   return n
 }
 export const seats = (f: Flight) => 2 + 4 * count(f, 'cabin')

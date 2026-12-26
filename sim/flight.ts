@@ -3,8 +3,10 @@ import { add, clamp, cross, DEG, dot, G0, norm, scale, sub, unit } from './math.
 import { bodies, coastLimit, elements, propagate } from './orbit.ts'
 import { exposure, ION_EXHAUST, ION_NEWTONS_PER_WATT, perturbations } from './precision.ts'
 import { count } from './program.ts'
+import { consumeFuel, feed, feedMass, loadTree } from './hardware.ts'
 import { coolingTime, createRig, engineFactor, finishRig, properties, steer, thrustAxis } from './rig.ts'
 import { compose, fromBody, toBody, type Rotation } from './rotation.ts'
+import { currentSystem, terrainLimit } from './system.ts'
 import type { Body, Catalog, Design, Flight, Stage, State, Telemetry, Vec } from './types.ts'
 
 // Vacuum thrust (N), dry mass (kg), specific impulse (s). Pressure changes
@@ -148,7 +150,7 @@ export function slew(axis: Vec, target: Vec, seconds: number): Vec {
 
 function exhaust(s: Stage, rho: number): number {
   const e = engines[s.engine]
-  return G0 * (e.isp + (e.seaIsp - e.isp) * Math.min(1, rho / bodies.haven.rho))
+  return G0 * (e.isp + (e.seaIsp - e.isp) * Math.min(1, rho / (bodies.haven.rho || 1.225)))
 }
 
 function flow(s: Stage): number {
@@ -206,7 +208,7 @@ function properG(f: Flight, b: Body, kg: number, thrust: number, air: Vec, speed
     return Math.hypot(x,y,z) / G0
   }
   const axis = f.rig ? thrustAxis(f.rig, { axis: f.axis, q: f.rig.q }) : f.axis
-  let force = scale(axis, thrust * f.controls.throttle)
+  let force = scale(f.rig?.swivel?.axis ?? axis, thrust * f.controls.throttle)
   if (f.precision?.ionWatts) force = add(force,scale(f.axis, f.precision.ionWatts*ION_NEWTONS_PER_WATT))
   if (field) force = add(force,scale(field.photon,kg))
   return norm(sub(force, resistance(f, f.r, f.axis, air, speed, q, mach, 1, f.rig && q ? count(f, 'wing') : 0))) / (kg * G0)
@@ -229,10 +231,22 @@ export function telemetry(f: Flight): Telemetry {
   let remaining = kg, deltaV = 0, stageDeltaV = 0
   for (let i = 0; i < f.stages.length; i++) {
     const s = f.stages[i]
-    const dv = s.fuel > DRY && engineFactor(f, i) ? -engines[s.engine].isp * G0 * Math.log1p(-s.fuel / remaining) : 0
+    let accessible=s.fuel
+    if(f.rig?.hull) {
+      const stage=f.design.stages.length-f.stages.length+i
+      for(const p of f.rig.parts)if(p.stage===stage&&p.kind==='tank') {
+        const m=f.rig.hull.mounts[p.id]
+        if(!m.connected)accessible-=m.fuel!
+      }
+    }
+    const dv = accessible > DRY && engineFactor(f, i) ? -engines[s.engine].isp * G0 * Math.log1p(-accessible / remaining) : 0
     if (s === active) stageDeltaV = dv
     deltaV += dv
     remaining -= s.fuel + s.dry
+    if(f.rig?.hull) {
+      const hub=f.rig.hull.index[`hub:${f.design.stages.length-f.stages.length+i}`]
+      if(hub!==undefined)remaining-=f.rig.parts[hub].mass
+    }
   }
   const pitch = Math.asin(clamp(dot(f.axis, up), -1, 1)) / DEG
   // At vertical, the tiny lag from updating the local horizon can flip heading by 180°.
@@ -281,11 +295,18 @@ function contact(f: Flight, b: Body): void {
   const ground = groundVelocity(b, f.r)
   const speed = norm(sub(f.v, ground))
   const limit = site?.safeSpeed ?? (f.design.legs ? 8 : 6)
+  if(f.rig?.hull && speed) {
+    const rig=f.rig,axis=toBody(rig.q,unit(sub(ground,f.v)))
+    // Legs and mounts arrest the relative velocity over a 0.2 s stroke.
+    loadTree(f,properties(f),{...rig,axis:f.axis,alpha:[0,0,0]},.2,speed/.2,0,axis,0,0,true)
+  }
   f.v = ground
   f.controls.throttle = 0
   if (f.precision) f.precision.ionWatts = 0
   if (f.chute === 'open') f.chute = 'cut'
-  if (speed > limit) {
+  if (currentSystem()?.fields[b.id].solid === false) {
+    destroy(f, `No supporting surface on ${b.name}`)
+  } else if (speed > limit) {
     destroy(f, `Impact on ${b.name} at ${speed.toFixed(2)} m/s (limit ${Number(limit.toFixed(2))} m/s)`)
   } else {
     f.status = 'landed'
@@ -296,7 +317,7 @@ function contact(f: Flight, b: Body): void {
 function thermal(f: Flight, dt: number, rho: number, speed: number, cooling = COOL_TIME): number {
   // Sutton-Graves stagnation heating with a 1 m nose radius. Ablation consumes
   // excess flux above 35 kW/m²; the remaining hull load cools exponentially.
-  const flux = heatFlux(rho, speed)
+  const flux = heatFlux(rho, speed) / (f.design.shield ? f.rig?.upgrade?.shield ?? 1 : 1)
   const available = f.ablator * SHIELD_ENERGY
   const absorbed = Math.min(available, Math.max(0, flux - 35000) * dt)
   if (absorbed) {
@@ -397,7 +418,7 @@ function disturbedDrift(f: Flight, seconds: number, target?: Vec) {
     const burnout = rate ? f.stages[0].fuel/rate : Infinity
     const shape = f.rig ? properties(f) : undefined, kg = shape?.kg ?? mass(f)
     const command = target ?? aim(f,b)
-    let dt = Math.min(remaining, coastLimit(f,5100), burnout)
+    let dt = Math.min(remaining, coastLimit(f,terrainLimit(b.id)), burnout)
     // Don't integrate a whole slew's worth of thrust along a single heading.
     if (thrust && (dot(f.axis,command) < .999*norm(command) || (f.rig && norm(f.rig.omega) > .02))) dt = Math.min(dt,.25)
     const arc = (time: number) => {
@@ -461,6 +482,7 @@ function consume(f: Flight, used: number, dv: number): void {
   if (!used) return
   const s = f.stages[0]
   s.fuel -= used
+  if (f.rig?.hull && !f.precision?.ionWatts) consumeFuel(f,used)
   f.expended += dv
   if (s.fuel <= DRY) {
     s.fuel = 0
@@ -488,6 +510,7 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
   const p = f.precision
   if (p && (!s?.fuel || f.status !== 'flying')) p.ionWatts = 0
   const ionForce = (p?.ionWatts ?? 0)*ION_NEWTONS_PER_WATT
+  if (f.rig?.hull && f.controls.throttle && f.rig.hull.throttle !== f.controls.throttle) feed(f)
   const chemical = s?.fuel ? flow(s) * engineFactor(f) * f.controls.throttle : 0
   const rate = chemical + ionForce/ION_EXHAUST
   if (!rate && f.status !== 'flying') {
@@ -499,14 +522,15 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
   const kg = shape?.kg ?? mass(f), env = f.env
   const r = norm(f.r), rho = airDensity(f,b,f.r,r,f.t)
   const field = p?.mode === 'perturbed' ? perturbations(b.id,f.r,f.t,kg) : null
-  const burnout = rate ? s.fuel / rate : Infinity
+  const available = chemical && f.rig?.hull ? Math.min(s.fuel,feedMass(f)) : s?.fuel
+  const burnout = rate ? available / rate : Infinity
   let dt = Math.min(seconds, burnout)
   // Bound the canopy's fastest drag time constant at the reefing transition,
   // especially for many chutes on a light pod in a dense atmosphere.
   if (env && rho && (f.chute === 'open' || f.chute === 'armed')) {
     dt = Math.min(dt, kg / (f.design.chutes * Math.sqrt(2 * rho * 420 * 30000)))
   }
-  const used = dt === burnout ? s.fuel : rate * dt
+  const used = dt === burnout ? available : rate * dt
   const command = target ?? aim(f, b)
   const thrust = chemical ? chemical * exhaust(s, rho) : 0
   let air = sub(f.v, groundVelocity(b, f.r))
@@ -516,12 +540,17 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
   const half = shape && steer(f, shape, dt/2, command, thrust,
     q ? resistance(f, f.r, f.axis, air, speed, q, mach, 1, shape.wings) : undefined, q)
   const axis = half?.axis ?? slew(f.axis, command, dt / 2)
-  const direction = half ? thrustAxis(f.rig!, half) : axis
+  // A balanced vector manifold deflects the resultant, not the chassis.
+  // Keep the engine-mount torque and wheel dynamics above and integrate the
+  // manifold's independent, rate-limited inertial pointing at mid-step.
+  const swivel = f.rig?.swivel
+  const direction = swivel ? slew(swivel.axis, swivel.aim, dt / 2) : half ? thrustAxis(f.rig!, half) : axis
   if (f.status !== 'flying') {
     const radial = thrust * dot(f.r, direction) / (r * kg)
     let support = b.mu / (r*r) - dot(f.v, f.v) / r
     if (field) support -= dot(f.r,add(field.j2,add(field.tide,field.photon)))/r
     if (radial <= support) {
+      if (swivel) swivel.axis = slew(swivel.axis, swivel.aim, dt)
       surface(f, b, dt)
       const point = target ?? aim(f, b)
       if (shape) {
@@ -571,6 +600,7 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
   const position = (t: number) => add(add(f.r, scale(f.v, t)), scale(acceleration, t * t / 2))
   const end = position(dt), hit = clearance(f, b, end, dt) <= 0
   if (hit) dt = impactTime(dt, t => clearance(f, b, position(t), t))
+  if (swivel) swivel.axis = slew(swivel.axis, swivel.aim, dt)
   f.r = hit ? position(dt) : end
   f.v = add(f.v, scale(acceleration, dt))
   f.t += dt

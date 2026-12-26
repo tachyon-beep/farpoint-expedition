@@ -1,7 +1,8 @@
 import { groundRating, season, suspendedDust } from './environment.ts'
 import { DRY, mass } from './flight.ts'
 import { add, cross, dot, norm, scale, sub, unit } from './math.ts'
-import { bodies, ephemeris, railSystem } from './orbit.ts'
+import { bodies, bodyList, ephemeris, railSystem } from './orbit.ts'
+import { currentSystem } from './system.ts'
 import type { Flight, State, Vec } from './types.ts'
 
 /** Opt-in state only. Wh are accumulated until the next power settlement;
@@ -35,29 +36,25 @@ export function ion(f: Flight, watts: number): void {
   f.precision.ionWatts = watts
 }
 
-const system = Object.values(bodies)
 const J2: Record<string, number> = {
   sol: 2e-7, kiln: 6e-5, haven: .00108, lune: .00021, iris: .002,
   vesper: .0005, cinder: .0003, brume: .0147, calyx: .0009, talus: .0012, rime: .0008,
 }
 
 interface Frame { r: Vec; a: Vec }
-let lastEpoch = NaN
-let frames: Record<string, Frame>
 // A fleet traverses the same integration epochs one vehicle at a time. Reuse
 // the immutable field, never a trajectory or a rounded/interpolated force.
-const recentOrigins = new Map<number, Record<string, Frame>>()
+const originsBySystem = new WeakMap<object, Map<number, Record<string, Frame>>>()
 
 // Heliocentric positions and inertial accelerations of the rail origins.
 // Subtract the latter, not a constant parent acceleration: it includes
 // the indirect terms and is the same physical field on either side of an SOI.
 function origins(t: number): Record<string, Frame> {
-  if (lastEpoch === t) return frames
+  const system = bodyList()
+  let recentOrigins = originsBySystem.get(system)
+  if (!recentOrigins) originsBySystem.set(system,recentOrigins = new Map())
   const previous = recentOrigins.get(t)
-  if (previous) {
-    lastEpoch = t
-    return frames = previous
-  }
+  if (previous) return previous
   const rails = railSystem(t), map: Record<string, Frame> = {}
   let reflex: Vec = [0,0,0]
   for (const b of system) {
@@ -74,13 +71,13 @@ function origins(t: number): Record<string, Frame> {
   }
   if (recentOrigins.size >= 256) recentOrigins.clear()
   recentOrigins.set(t, map)
-  lastEpoch = t
-  return frames = map
+  return map
 }
 
 /** Circular-rail sky for the stock power integrator, including a moon's
  * parent shadow. Keep the original arithmetic for benchmark compatibility. */
 export function patchedSky(body: string, r: Vec, t: number) {
+  if (currentSystem()) return precisionSky(body,r,t)
   const b = bodies[body]
   if (!b.parent) return { solar: r, distance: norm(r), shadow: -1 }
   const parent = bodies[b.parent], local = add(ephemeris(body, t).r, r)
@@ -97,34 +94,64 @@ export function patchedSky(body: string, r: Vec, t: number) {
 export function precisionSky(body: string, r: Vec, t: number) {
   const map = origins(t), solar = add(map[body].r, r), distance = norm(solar)
   let shadow = -distance
-  for (const b of system) {
+  const generated = currentSystem()
+  for (const b of bodyList()) {
     if (!b.parent) continue
     const relative = b.id === body ? r : sub(solar, map[b.id].r)
     const along = dot(relative, solar) / distance
     if (along >= distance) continue
+    if (generated && b.id !== body) {
+      // A distant tangent difference loses precision near a small moon and
+      // gives a poor event search metric. Measure transverse miss in metres.
+      if (along <= 0) continue
+      const dx = relative[0]-solar[0]*(along/distance)
+      const dy = relative[1]-solar[1]*(along/distance)
+      const dz = relative[2]-solar[2]*(along/distance)
+      shadow = Math.max(shadow, b.radius-Math.sqrt(dx*dx+dy*dy+dz*dz))
+      continue
+    }
     const tangent = Math.sqrt(Math.max(0, dot(relative, relative) - b.radius**2))
     shadow = Math.max(shadow, along - tangent)
   }
   return { solar, distance, shadow }
 }
 
+// Optical variability and particle storms are keyed to source time. They
+// travel at different speeds. Reference luminosity does not follow a planet
+// if a generator constraint moves its orbit.
+const reference = 14.8e9
+function pulse(cycles: number) {
+  return Math.max(0,1-Math.abs(cycles-Math.round(cycles))*40)**2
+}
+type Sky = {distance:number;shadow:number}
+export function irradiance(body: string, r: Vec, t: number, sky: Sky = precisionSky(body,r,t)): number {
+  if (sky.shadow > 0) return 0
+  const system = currentSystem()
+  if (!system) return 1361*(bodies.haven.distance/sky.distance)**2
+  const b = system.bodies[body], emitted = t-sky.distance/299792458
+  const cycle = emitted/172800+system.activity
+  const luminosity = 1+.025*Math.sin(2*Math.PI*(emitted/2332800+system.activity))+.07*pulse(cycle)
+  const column = b.atmosphere ? b.rho*Math.exp(-Math.max(0,norm(r)-b.radius)/b.scaleHeight) : 0
+  return 1361*luminosity*(reference/sky.distance)**2*Math.exp(-.18*column)
+}
+
 /** Perturbing acceleration components (m/s²), excluding the central monopole,
  * air and propulsion. The optical model uses 7 m² projected area, CR = 1.4. */
 export function perturbations(body: string, r: Vec, t: number, kg: number) {
-  const map = origins(t), { solar, distance, shadow } = precisionSky(body,r,t)
-  const irradiance = shadow > 0 ? 0 : 1361 * (bodies.haven.distance/distance)**2
-  const photon = scale(solar, irradiance*7*1.4 / (299792458*distance*kg))
-  const tide = scale(map[body].a, -1), j2: Vec = [0,0,0]
-  for (const b of system) {
+  const map = origins(t), sky = precisionSky(body,r,t), { solar, distance } = sky
+  const flux = irradiance(body,r,t,sky)
+  const photon = scale(solar, flux*7*1.4 / (299792458*distance*kg))
+  const tide = scale(map[body].a, -1), j2: Vec = [0,0,0], fields = currentSystem()?.fields
+  for (const b of bodyList()) {
     const d = b.id === body ? r : sub(solar, map[b.id].r)
     const squared = dot(d,d), g = b.mu / (squared*Math.sqrt(squared))
-    const k = 1.5*J2[b.id]*g*b.radius**2/squared, z = 5*d[2]**2/squared
+    const k = 1.5*(fields?.[b.id].j2 ?? J2[b.id])*g*b.radius**2/squared, z = 5*d[2]**2/squared
     for (let i = 0; i < 3; i++) {
       if (b.id !== body) tide[i] -= g*d[i]
       j2[i] += k*d[i]*(z - (i === 2 ? 3 : 1))
     }
   }
-  return { tide, j2, photon, irradiance }
+  return { tide, j2, photon, irradiance:flux }
 }
 
 /** Instantaneous elliptic restricted-three-body reference, not a force or a
@@ -158,19 +185,29 @@ export function dustDepth(f: Flight): number {
   return f.precision ? f.precision.dustFilm + suspendedDust(f,bodies[f.body],f.r,norm(f.r),f.t) : 0
 }
 
+// One positive triangular pulse squared, area 1/60 cycle. Integrate its
+// rapid variation analytically even during long parked/coasting intervals;
+// the much slower range, belt and atmospheric factors use the accepted state.
+function integratedPulse(cycles: number) {
+  const k = Math.round(cycles), d = cycles-k
+  return (k+Math.sign(d)*(1-Math.max(0,1-40*Math.abs(d))**3)/2)/60
+}
+
 /** Unshielded dose rate (µSv/h). Storms share a source epoch across vessels,
  * propagate radially at 500 km/s, and are attenuated by atmospheric column. */
-export function radiationRate(f: Flight): number {
+export function radiationRate(f: Flight, interval = 0): number {
   if (!f.precision) return 0
   const b = bodies[f.body], radius = norm(f.r), altitude = Math.max(0, radius-b.radius)
-  const distance = f.precision.mode === 'perturbed' ? norm(add(origins(f.t)[b.id].r,f.r)) : patchedSky(b.id,f.r,f.t).distance
-  const offset = (Math.imul(f.precision.seed, 2654435761) >>> 0) / 2**32
+  const system = currentSystem()
+  const distance = system || f.precision.mode === 'perturbed' ? norm(add(origins(f.t)[b.id].r,f.r)) : patchedSky(b.id,f.r,f.t).distance
+  const offset = system?.activity ?? (Math.imul(f.precision.seed, 2654435761) >>> 0) / 2**32
   const phase = (f.t-distance/500000)/172800 + offset
-  const pulse = Math.max(0, 1 - Math.abs(phase-Math.round(phase))*40)**2
   const belt = (b.id === 'brume' ? 1500 : b.id === 'haven' ? 120 : 0)
     * Math.exp(-((radius/b.radius-1.9)**2)/.18) * (1-(f.r[2]/radius)**2)
   const shield = b.atmosphere ? Math.exp(-7*b.rho*Math.exp(-altitude/b.scaleHeight)) : 1
-  return shield * (8 + belt + (12+1800*pulse)*(bodies.haven.distance/distance)**2)
+  const width = interval/172800
+  const storm = system && interval >= .1 ? (integratedPulse(phase)-integratedPulse(phase-width))/width : pulse(phase)
+  return shield * (8 + belt + (12+1800*storm)*((system ? reference : bodies.haven.distance)/distance)**2)
 }
 
 /** Integrate the accepted interval ending at f.t, including on docked craft.
@@ -179,7 +216,7 @@ export function radiationRate(f: Flight): number {
 export function exposure(f: Flight, dt: number): void {
   const p = f.precision
   if (!p) return
-  p.radiationDose += radiationRate(f)*dt/3600
+  p.radiationDose += radiationRate(f,dt)*dt/3600
   const suspended = suspendedDust(f,bodies[f.body],f.r,norm(f.r),f.t)
   if (suspended) p.dustFilm += (2-p.dustFilm)*-Math.expm1(-dt*suspended/86400)
 }
@@ -196,14 +233,10 @@ export function environmentReadings(f: Flight): Record<string, number> {
   if (!p) return {}
   const b = bodies[f.body], dust = dustDepth(f), { bearing, traction } = groundRating(f,b)
   const forces = p.mode === 'perturbed' ? perturbations(b.id,f.r,f.t,mass(f)) : undefined
-  let irradiance = forces?.irradiance ?? 0
-  if (!forces) {
-    const sky = patchedSky(b.id,f.r,f.t)
-    if (sky.shadow <= 0) irradiance = 1361*(bodies.haven.distance/sky.distance)**2
-  }
+  const flux = forces?.irradiance ?? irradiance(b.id,f.r,f.t,patchedSky(b.id,f.r,f.t))
   return {
     ionWatts: p.ionWatts, ionThrust: p.ionWatts*ION_NEWTONS_PER_WATT,
-    solarFlux: irradiance*Math.exp(-dust), radiationRate: radiationRate(f), radiationDose: p.radiationDose,
+    solarFlux: flux*Math.exp(-dust), radiationRate: radiationRate(f), radiationDose: p.radiationDose,
     dust, season: season(b,f.t,p.mode), bearing, traction,
     j2Accel: forces ? norm(forces.j2) : 0, tideAccel: forces ? norm(forces.tide) : 0,
     photonAccel: forces ? norm(forces.photon) : 0,

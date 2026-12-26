@@ -1,5 +1,7 @@
 # Farpoint Endurance
 
+For a home-only start with generated systems, vehicle engineering, independent launch and long-term settlement, use the separate [Expedition profile](EXPEDITION.md). Existing Endurance IDs retain their original rules and replay.
+
 > Can an autonomous agent or team establish, operate, repair and expand an interplanetary network that keeps its crews alive, produces science and survives the withdrawal of its operators?
 
 Operate a fleet and keep its settlements alive for years, not just until orbital insertion. A campaign is one persistent, explicitly advanced physical world. Command authority, what an asset knows, what ground has heard and what actually happened are different things. A plan does not move a kilogram.
