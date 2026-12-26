@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use Farpoint in research, please cite the software and report the source revision and mission rules used."
+type: software
+title: "Farpoint: Spaceflight and mission evaluation for autonomous agents"
+authors:
+  - family-names: Morrissey
+    given-names: John
+version: 1.0.0
+license: Apache-2.0
+keywords:
+  - spaceflight
+  - simulation
+  - agent evaluation
+  - model context protocol

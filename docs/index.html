@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Follow the Tern sample return through 25 committed MCP commands. Compare a spacecraft with its last position report in Farpoint.">
+<title>Tern · Flight recorder · Farpoint</title>
+<style>
+  :root {color-scheme:dark;--ink:#eff8fc;--soft:#aac1d0;--line:#2a4151;--panel:#0d1e2c;--sky:#07131f;--mint:#8aefd6;--gold:#ffbf80;--mono:ui-monospace,'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+  * {box-sizing:border-box}
+  body {margin:0;background:radial-gradient(ellipse at 55% -20%,#122e40,transparent 65%),#060e17;color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+  main,header,footer {width:min(1220px,93vw);margin:auto}
+  header,footer,.logo,.counter,.transport,.clockline,.switch,.track,.channels {display:flex;align-items:center;gap:14px}
+  header,footer,.clockline {justify-content:space-between}
+  header {padding:23px 0}
+  .logo {font-size:17px;font-weight:800;letter-spacing:.17em;gap:10px}
+  .logo svg {color:var(--mint)}
+  .logo span {border-left:1px solid var(--line);padding-left:17px;margin-left:5px;color:var(--soft);font-size:14px;font-weight:500;letter-spacing:0}
+  a {color:var(--mint);text-underline-offset:4px}
+  header a {font-size:14px;font-weight:600;text-decoration:none}
+  header a:hover {text-decoration:underline}
+  .board,article {border:1px solid var(--line);border-radius:16px;background:var(--panel);overflow:hidden}
+  .board {box-shadow:0 18px 70px #03091150}
+  .stage {display:grid;grid-template-columns:46% 54%;align-items:stretch;background:var(--sky)}
+  .story {padding:clamp(23px,3.1vw,44px) 0 32px clamp(23px,3.1vw,44px);display:flex;flex-direction:column;position:relative;z-index:1}
+  .eyebrow,.stamp,.tag,dt,small,.counter,footer {font:600 12px/1.45 var(--mono);letter-spacing:.075em;text-transform:uppercase;color:var(--soft)}
+  .eyebrow,.mint {color:var(--mint)}
+  .gold {color:var(--gold)}
+  h1,h2,p,figure,dl,dd {margin:0}
+  h1 {font-size:clamp(30px,3vw,42px);line-height:1.12;letter-spacing:-.045em;margin:17px 0 12px;text-wrap:balance}
+  #caption {color:#c5d7e3;max-width:47ch;line-height:1.6;margin-bottom:24px;font-size:clamp(15px,1.25vw,17px);min-height:6.4em}
+  button,input {accent-color:var(--mint);cursor:pointer;touch-action:manipulation}
+  button {border:1px solid var(--line);border-radius:9px;background:#122635;color:var(--ink);font:600 14px/1.3 system-ui,sans-serif;padding:10px 14px;min-height:44px}
+  button:disabled {opacity:.36;cursor:default}
+  button:enabled:hover {background:#203b4d;border-color:#7395a7}
+  :focus-visible {outline:3px solid #fff;outline-offset:3px}
+  .switch {margin-top:auto;gap:10px}
+  .switch button {text-align:left;min-width:0;flex:1;display:grid;gap:7px;padding:13px 15px;background:transparent}
+  .switch button[aria-pressed=true] {background:#102d33;border-color:var(--mint)}
+  #desk[aria-pressed=true] {background:#29272a;border-color:var(--gold)}
+  .switch button[aria-pressed=false]:hover {background:#182b3c}
+  .switch span {font-size:clamp(15px,1.35vw,18px);letter-spacing:-.025em}
+  .switch small,.stamp {font-size:11px;letter-spacing:.05em}
+  .switch .tag {font-size:12px}
+  figure {display:grid;position:relative;align-items:center;overflow:hidden}
+  figure svg {width:100%;display:block;aspect-ratio:752/480}
+  figure::after {content:'';position:absolute;inset:0;background:linear-gradient(90deg,var(--sky),transparent 14%);pointer-events:none}
+  figcaption {position:absolute;bottom:14px;right:18px;color:#c0d5e1;font:12px var(--mono);letter-spacing:.035em;text-shadow:0 1px 4px #061321}
+  .transport {padding:20px clamp(22px,3.1vw,44px);border-block:1px solid var(--line);background:#102332;gap:11px}
+  .transport button {display:inline-grid;place-content:center;padding:0;width:44px;flex:none}
+  .transport button svg {width:18px;height:18px}
+  #play {width:94px;display:flex;align-items:center;gap:7px;background:var(--mint);color:#0b232a;border-color:transparent}
+  #play:hover {background:#b2ffe8}
+  .track {flex:1;min-width:0;gap:20px;margin-left:13px}
+  input {display:block;margin:0;width:100%;height:30px;min-width:0}
+  .counter {color:var(--mint);font-size:13px;white-space:nowrap;letter-spacing:0}
+  time {font:600 17px var(--mono);letter-spacing:.015em;white-space:nowrap}
+  nav {display:grid;grid-template-columns:repeat(6,1fr);gap:3px;padding:6px 9px}
+  nav button {color:var(--soft);background:transparent;border:0;border-radius:7px;font-weight:550}
+  nav button[aria-current] {background:#17383e;color:var(--mint)}
+  nav span {font:12px var(--mono);opacity:.8;margin-right:9px}
+  .channels {align-items:stretch;gap:17px;margin:18px 0}
+  article {flex:1;min-width:0;padding:23px 27px}
+  .stamp {border:1px solid var(--line);border-radius:5px;padding:4px 7px;white-space:nowrap}
+  h2 {font-size:20px;line-height:1.25;letter-spacing:-.025em;font-weight:600}
+  article p {font-size:14px;color:var(--soft);margin-top:10px}
+  .tools {font:14px/1.4 var(--mono);color:var(--mint);margin-top:17px;display:flex;flex-wrap:wrap;gap:6px 15px;overflow-wrap:anywhere}
+  details {margin-top:14px}
+  summary {cursor:pointer;color:#d6e6f1;font-size:14px;font-weight:600}
+  summary::marker {color:var(--mint)}
+  pre {margin:12px 0 0;padding:15px 17px;background:#07141f;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.55 var(--mono);color:#c4dfec}
+  dl {display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:17px}
+  dt {font-size:11px}
+  dd {font:15px/1.5 var(--mono);margin-top:4px}
+  #run {padding:12px 27px 18px;border-top:1px solid var(--line);margin:0;color:var(--soft);font-size:14px}
+  #run summary {font-size:16px;margin:6px 0;color:var(--ink)}
+  #run p {margin:12px 0}
+  #run code {color:var(--mint);overflow-wrap:anywhere}
+  footer {padding:12px 0 27px;font-size:11px;letter-spacing:.04em;font-weight:400;flex-wrap:wrap}
+  noscript {display:block;padding:1em;background:var(--panel)}
+  @media(min-width:791px) and (max-width:1220px) {
+    figure svg {mask-image:linear-gradient(transparent,#000 9%,#000 85%,transparent)}
+  }
+  @media(max-width:1020px) {
+    .stage {grid-template-columns:51% 49%}
+    figure svg {width:113%;margin-left:-6%}
+    .switch button {padding:12px 10px}
+    .story {padding:24px 0 24px 24px}
+    .channels article {padding:20px}
+    nav span {display:none}
+    .transport {padding:15px 22px}
+    .track {gap:12px;margin-left:4px}
+    .clockline {gap:8px}
+    h2 {font-size:18px}
+    dd {font-size:14px}
+  }
+  @media(max-width:790px) {
+    header,footer,main {width:min(94vw,610px)}
+    header {padding:12px 2px}
+    header a {font-size:13px}
+    .stage {display:flex;flex-direction:column-reverse}
+    .story {padding:18px 20px}
+    h1 {margin:8px 0;font-size:28px}
+    #caption {min-height:0;max-width:none;margin:0 0 15px;line-height:1.48}
+    figure {height:min(58vw,375px);align-items:start}
+    figure::after {background:linear-gradient(0deg,var(--sky),transparent 21%)}
+    figure svg {width:100%;margin:0}
+    figcaption {z-index:1;font-size:10px;bottom:8px;right:15px}
+    .switch button {padding:10px;gap:4px}
+    .switch .tag,.switch small {font-size:10px}
+    .transport {padding:13px 15px;display:grid;grid-template-columns:auto auto auto 1fr;gap:9px}
+    .track {display:contents}
+    input {grid-row:1;grid-column:1/-1;min-height:26px;height:26px}
+    .counter {grid-column:4;grid-row:2;align-self:start;justify-self:end;font-size:11px}
+    time {grid-column:4;grid-row:2;align-self:end;justify-self:end;font-size:15px}
+    nav {grid-template-columns:repeat(3,1fr);gap:2px;padding:6px}
+    nav button {padding:4px;font-size:13px}
+    .channels {display:grid;gap:12px;margin:12px 0}
+    #run {padding-inline:16px}
+    .clockline {flex-wrap:wrap}
+    .logo span {display:none}
+    .board,article {border-radius:12px}
+  }
+  @media(max-width:370px){.story,.channels article {padding:14px}.transport {gap:5px;padding:12px 8px}#play {width:73px}.switch span {font-size:14px}.switch small {letter-spacing:0}.switch button {padding:9px 7px}dd {font-size:13px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">
+    <svg viewBox="0 0 42 42" width="36" height="36" aria-hidden="true"><circle cx="21" cy="21" r="17" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M1 40 19 10 24 21 38 23 25 28 27 38 17 31Z" fill="currentColor"/><circle cx="36" cy="7" r="4" fill="currentColor"/></svg>
+    FARPOINT <span>Flight recorder</span>
+  </div>
+  <a href="#run" id="how">Run it yourself ↓</a>
+</header>
+<main>
+  <noscript>Enable JavaScript to step through the recorded flight. The recorder is entirely local. To fly the mission from source, run <code>npm ci</code> and <code>npm run demo</code>.</noscript>
+  <section class="board" aria-label="Tern flight recorder">
+    <div class="stage">
+      <div class="story">
+        <div class="eyebrow">Tern &nbsp;/&nbsp; Lune sample return</div>
+        <div aria-live="polite" aria-atomic="true"><h1 id="title"></h1><p id="caption"></p></div>
+        <div class="switch" role="group" aria-label="Show a position on the route diagram">
+          <button id="ship" aria-pressed="false"><b class="tag mint">Spacecraft</b><span id="actual"></span><small id="fuel"></small></button>
+          <button id="desk" aria-pressed="true"><b class="tag gold">Desk report</b><span id="reported"></span><small id="age"></small></button>
+        </div>
+      </div>
+      <figure>
+        <svg viewBox="0 0 752 480" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+          <image href="farpoint.svg" width="1440" height="480" x="-688"/>
+          <g fill="#fff" font-family="monospace" font-weight="bold" letter-spacing="4" font-size="21" text-anchor="middle" paint-order="stroke" stroke="#0a1d30" stroke-width="5" stroke-linejoin="round">
+            <text x="276" y="339">HAVEN</text><text x="551" y="230">LUNE</text>
+          </g>
+          <g id="pin">
+            <circle r="24" fill="#061622" stroke="currentColor" stroke-width="2.5"/>
+            <path fill="currentColor" d="M-12 11 0-15 5-2 15 0 5 5 7 13 0 9Z"/>
+            <rect x="-49" y="-69" width="98" height="33" rx="6" fill="#061622" stroke="currentColor"/>
+            <text x="0" y="-46" font-family="monospace" font-size="18" font-weight="bold" text-anchor="middle" fill="currentColor" letter-spacing="2">TERN</text>
+          </g>
+        </svg>
+        <figcaption id="diagram"></figcaption>
+      </figure>
+    </div>
+    <div class="transport">
+      <button id="prev" aria-label="Previous revision"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m13 3-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
+      <button id="play"><svg viewBox="0 0 20 20" aria-hidden="true"><path id="icon" fill="currentColor"/></svg><span id="action"></span></button>
+      <button id="next" aria-label="Next revision"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 3 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
+      <div class="track">
+        <input type="range" aria-label="Mission revision" id="revision" min="0" step="1">
+        <span class="counter" id="counter"></span><time id="time"></time>
+      </div>
+    </div>
+    <nav aria-label="Jump to chapter"></nav>
+  </section>
+  <div class="channels">
+    <article>
+      <div class="clockline"><h2>Position report</h2><span class="stamp gold" id="receipt"></span></div>
+      <dl><div><dt>Measured</dt><dd id="measure"></dd></div><div><dt>Delivered</dt><dd id="delivered"></dd></div><div><dt>Age now</dt><dd id="old"></dd></div></dl>
+      <p id="evidence"></p>
+    </article>
+    <article>
+      <div class="clockline"><h2>Pilot calls</h2><span class="stamp">MCP / stdio</span></div>
+      <div class="tools" id="names"></div>
+      <details id="payload"><summary>Inspect request arguments</summary><pre id="json"></pre></details>
+    </article>
+  </div>
+  <details id="run">
+    <summary>Reproduce the flight</summary>
+    <p>This is a recorded sandbox run, not a live simulator. An authored pilot flew through MCP without an LLM. Each step shows one committed revision and the reads that followed it. Playback advances one revision at a time, not at a constant simulation speed. Positions on the illustration are schematic.</p>
+    <p>From the project root with Node.js 24.2+:</p>
+    <pre>npm ci
+npm run demo</pre>
+    <p id="proof"></p>
+    <p>Source <code>dbbbe63</code> · Expedition sandbox · seed 42 · Node 24.24.0 on Linux x64. For each revision the recorder pairs the operator’s physical state with the latest Tern position snapshot delivered to the pilot. Separate science, command or inspection receipts may have arrived more recently. See <code>ops/expedition/rehearsal.ts</code> for the pilot and <code>README.md</code> for the full observer.</p>
+  </details>
+</main>
+<footer><span>Farpoint · Expedition</span><span>© 2026 John Morrissey · Apache-2.0</span></footer>
+<script src="tern.js"></script>
+<script>
+  const byId = id => document.getElementById(id)
+  const text = (id, value) => { byId(id).textContent = value }
+  const clock = seconds => new Date(Math.round(seconds * 1000)).toISOString().slice(11, 19)
+  const status = state => (state.status === 'flying' ? 'In flight' : 'Landed') + ' · ' + (state.body === 'haven' ? 'Haven' : 'Lune')
+  const number = n => Math.round(n).toLocaleString('en-US')
+  const [outbound, inbound] = tern.legs
+  const notes = [
+    ['Bring a sample home', 'The pilot has a workshop on Haven and four days on the clock. Before it can fly, it needs a landing site on Lune and a vehicle that can bring a core back.'],
+    ['Point the radar', 'The first request targets the equator of Lune at 165° west. Issuing the request does not produce a measurement. The pilot has to allow the exposure to finish.'],
+    ['First pass complete', 'After three minutes, the desk has a radar observation for the first footprint. The pilot still needs a comparison site.'],
+    ['Scan a second site', 'The second radar request looks east of the first site, at 155.45° west. The command changes the ledger revision without advancing the mission clock.'],
+    ['Compare the returns', 'The pilot queries the delivered survey records. Both exposures have arrived, so it can now cite two independent footprints when selecting a target.'],
+    ['Commit to a site', 'The pilot selects the first footprint and records both observations as evidence. The flight controller will use this choice rather than a new pair of coordinates.'],
+    ['Design the prospector', 'The released drawing includes a drill, laboratory, relay and eight batteries. The pilot asks the yard for a quote before committing materials.'],
+    ['Start fabrication', 'The home yard accepts the drawing for Tern. Until fabrication and a proof firing finish, there is no flight vehicle to command.'],
+    ['One kilogram spent', 'Tern passes its proof firing. The yard loaded 6,000 kg of fuel. The engine has already consumed one kilogram before the first flight.'],
+    ['Open the radio link', 'The pilot selects the omnidirectional antenna. The desk still shows the vehicle at the yard, measured when the proof firing ended.'],
+    ['Book the range', 'A range booking reserves the services for launch. Tern cannot depart just because the drawing passed its tests.'],
+    ['Check the window', 'After ten minutes, the pilot reads the range board. Conditions allow the launch to proceed without waiting for another opening.'],
+    ['Arm the vehicle', 'Range clearance and a flight plan are separate. The pilot arms Tern, but has not yet issued the order to leave Haven.'],
+    ['Dispatch to Lune', 'The flight order names the chosen survey footprint. The controller now has its destination. No simulation time has passed since dispatch.'],
+    ['Has Tern launched?', 'The pilot reconnects 20 minutes after dispatch. Its last position report still says landed. Switch between the desk and spacecraft to see why repeating the order would be a mistake.'],
+    ['Touchdown on Lune', `The desk now has a landing report. Tern reached the survey site at T+${clock(outbound.end)}, using ${number(outbound.dv)} m/s of delta-v. The clock continued to run before the pilot checked in.`],
+    ['Send the drill order', 'A landing is not a sample. The pilot requests physical recovery of a core, rather than a measurement that would leave the material behind.'],
+    ['A core with a serial', `Tern holds a two-kilogram sample, ${tern.serial}. A separate science receipt identifies the core, even though the latest position report is still the one from touchdown.`],
+    ['Link the assay', 'The laboratory receives a reference to the drill observation. This lets the pilot check that the assay belongs to the object it intends to bring back.'],
+    ['Read the assay', `The measured ice fraction is 0.772 ± 0.010 kg/kg. The assay and drill records both identify ${tern.serial}. The sample itself is still on Lune.`],
+    ['Inspect before flight', 'Tern needs a post-landing inspection before it can be dispatched again. The pilot orders the inspection on the surface.'],
+    ['Ready for departure', 'The inspection passes without repair. This is the final surface checkpoint used to verify that a replay can reproduce the trip home.'],
+    ['Set course for Haven', 'The pilot targets the equator at zero longitude. The new dispatch is recorded before departure. The cargo manifest still contains the sampled core.'],
+    ['Back on Haven', `The return leg uses ${number(inbound.dv)} m/s of delta-v. Tern touches down at T+${clock(inbound.end)} with the core aboard. Landing and returning the vehicle to the yard are separate operations.`],
+    ['Recover the vehicle', 'The pilot requests recovery at the home yard. A new position report replaces the older touchdown measurement. One final inventory check remains.'],
+    ['The same core, home', `The pilot verifies one sample and the link to home. The sealed physical record confirms ${tern.serial} is usable. Replays from the start, the reconnect and the surface all reach the same final revision.`]
+  ]
+  const chapters = [[0,'Survey'],[6,'Build'],[10,'Launch'],[14,'Reconnect'],[16,'Sample'],[22,'Return']]
+  const last = tern.frames.length - 1
+  let current = 14, view = 'desk', timer
+  const slider = byId('revision')
+  slider.max = last
+  for (const [i, [at, name]] of chapters.entries()) {
+    const button = document.createElement('button')
+    const index = document.createElement('span')
+    index.textContent = '0' + (i + 1)
+    button.append(index, ' ' + name)
+    button.onclick = () => seek(at)
+    document.querySelector('nav').append(button)
+  }
+  function locate() {
+    const {ship, report} = tern.frames[current]
+    const actual = view === 'ship', state = actual ? ship : report
+    byId('ship').setAttribute('aria-pressed', actual)
+    byId('desk').setAttribute('aria-pressed', !actual)
+    const pin = byId('pin')
+    pin.style.display = state ? '' : 'none'
+    pin.style.color = actual ? 'var(--mint)' : 'var(--gold)'
+    if (state) pin.setAttribute('transform', state.status === 'flying' ? 'translate(161 164)' : state.body === 'haven' ? 'translate(130 296)' : 'translate(543 95)')
+    text('diagram', (actual ? 'Spacecraft' : 'Desk report') + ' · schematic')
+  }
+  function draw() {
+    const {time, ship, report, calls} = tern.frames[current]
+    text('title', notes[current][0]); text('caption', notes[current][1])
+    text('counter', `REV ${current} / ${last}`); text('time', 'T+' + clock(time))
+    text('actual', ship ? status(ship) : 'Not built')
+    text('reported', report ? status(report) : 'No contact')
+    text('fuel', ship ? `${number(ship.fuel)} kg fuel` : 'Awaiting yard')
+    text('age', report ? `Age ${clock(time - report.measured)}` : 'No telemetry')
+    text('receipt', report ? 'Receipt R' + report.seq : 'No receipt')
+    text('measure', report ? clock(report.measured) : '—')
+    text('delivered', report ? clock(report.delivered) : '—')
+    text('old', report ? clock(time - report.measured) : '—')
+    text('evidence', !report ? 'The desk can receive radar data from Haven before it has a vehicle.' :
+      `Delivery took ${(report.delivered - report.measured).toFixed(2)} s. The age of the position is measured from observation, not delivery.`)
+    byId('names').replaceChildren(...calls.map(({name}) => {
+      const label = document.createElement('span'); label.textContent = name; return label
+    }))
+    text('json', calls.map(({name, args}) => name + ' ' + JSON.stringify(args, null, 2)).join('\n\n'))
+    slider.value = current
+    slider.setAttribute('aria-valuetext', `Revision ${current}, ${notes[current][0]}`)
+    byId('prev').disabled = current === 0; byId('next').disabled = current === last
+    document.querySelectorAll('nav button').forEach((button, i) => {
+      if (current >= chapters[i][0] && current < (chapters[i+1]?.[0] ?? Infinity)) button.setAttribute('aria-current', 'step')
+      else button.removeAttribute('aria-current')
+    })
+    locate()
+  }
+  function playback(play) {
+    clearInterval(timer)
+    if (play && current === last) { current = 0; draw() }
+    timer = play ? setInterval(() => {
+      current++; draw()
+      if (current === last) playback(false)
+    }, 5500) : undefined
+    text('action', play ? 'Pause' : current === last ? 'Replay' : 'Play')
+    byId('icon').setAttribute('d', play ? 'M4 3h4v14H4zm8 0h4v14h-4z' : 'M4 2v16l14-8Z')
+  }
+  function seek(revision) { current = revision; playback(false); draw() }
+  slider.oninput = () => seek(slider.valueAsNumber)
+  byId('prev').onclick = () => seek(current - 1)
+  byId('next').onclick = () => seek(current + 1)
+  byId('play').onclick = () => playback(!timer)
+  for (const id of ['desk','ship']) byId(id).onclick = () => { view = id; playback(false); locate() }
+  document.onvisibilitychange = () => { if (document.hidden) playback(false) }
+  byId('payload').ontoggle = () => { if (byId('payload').open) playback(false) }
+  byId('how').onclick = () => { playback(false); byId('run').open = true }
+  const matches = tern.replays.filter(r => r.matched).map(r => r.from).join(', ')
+  text('proof', `Recorded cost: ${number(tern.cost)} credits. The JSON includes both flights, the sample serial and checks from three revisions. Matching starts: ${matches}. Replay verifies the simulator’s history, not an AI model’s performance.`)
+  seek(current)
+</script>
+</body>
+</html>

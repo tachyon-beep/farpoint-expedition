@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 export LC_ALL=C
 name=farpoint-flight
 archive="$name-$(node -p 'require("./package.json").version').tar.gz"
-set -- README.md MISSION_OPERATIONS.md ENDURANCE.md EXPEDITION.md .gitignore \
+set -- LICENSE NOTICE CITATION.cff README.md MISSION_OPERATIONS.md ENDURANCE.md EXPEDITION.md .gitignore \
+  docs/farpoint.svg docs/index.html docs/tern.js \
   package.json package-lock.json tsconfig.json scripts/bundle.sh \
   benchmark.ts evaluate.ts ledger.ts mcp.ts server.ts \
   sim/*.ts ops/*.ts ops/endurance/*.ts ops/expedition/*.ts \

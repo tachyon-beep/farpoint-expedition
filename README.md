@@ -1,81 +1,109 @@
-# Farpoint
+# ![Farpoint — Spaceflight for AI agents](docs/farpoint.svg)
 
-Farpoint is a spaceflight simulator and mission evaluation server for autonomous agents. A pilot or a team works through **Model Context Protocol (MCP)** over stdio. The operator can review what actually happened, what each desk knew at the time, and whether replay produces the same result.
+**Farpoint** is a spaceflight simulator and [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server for testing how language models plan and execute missions. Fly a single spacecraft, split responsibility across a team, or keep a settlement alive for 1,000 simulated days.
 
-A flight can end at touchdown. An Expedition can continue for 1,000 days: survey a world, design and fly the hardware, keep a settlement supplied, replace its operators, then leave it to run without intervention. A separate 60-day isolation trial tests whether the infrastructure can keep working.
+[Flight recorder](#flight-recorder) · [Run the demo](#run-the-demo) · [Assign an agent](#assign-an-agent) · [Mission guides](#mission-guides) · [Research use](#research-use) · [Apache-2.0](LICENSE)
 
-![A fleet desk reviewing a delayed tanker report, its orbital position and equipment condition on day 742](test/fixtures/expedition-desk-desktop.webp)
+## Flight recorder
 
-## Run a mission without an LLM
+**T+06:13:38.** Tern is flying toward Lune. The latest position report on the pilot’s desk still says *landed on Haven*. Would you send another launch command?
 
-Use **Node.js 24.2 or later** with npm. For reproducible experiments, use the tested Node **24.24.0** on Linux x64 and keep the source revision and lockfile with the ledger. Run from the source root. No build step, external database, API key or model service is required.
+Open **[docs/index.html](docs/index.html)** in a browser after downloading the source. Step through the sample return, compare the spacecraft with its last delivered telemetry, and inspect the actual MCP calls. Start at revision 14 for the reconnect. The recorder works offline, without installing anything.
+
+The record comes from an [authored pilot](ops/expedition/rehearsal.ts) using the same assigned stdio interface an agent gets. It is a demonstration of the simulator, not a model evaluation.
+
+## Run the demo
+
+Use **Node.js 24.2+** and npm from the source root. No build step, external database, API key or model service is required. These examples use a POSIX shell.
 
 ```sh
 npm ci
 umask 077
+mkdir -p .farpoint
 export FARPOINT_DB="$PWD/.farpoint/demo.db"
-npm run --silent demo
-```
-
-Each run creates a fresh Expedition sandbox. An authored pilot uses the actual MCP client to build a vehicle, fly to Lune, collect a sample and return it to Haven. The pilot reconnects during the mission. The JSON result includes the campaign `id`, sample serial, costs, commands and three replay checks. Copy the `id` into `ID` in the same shell:
-
-```sh
-node ops/expedition/director.ts replay "$ID"
+npm run --silent demo > .farpoint/tern.json
+ID=$(node -p "require('./.farpoint/tern.json').id")
+node ops/expedition/director.ts replay "$ID" 14
 node ops/expedition/observer.ts "$ID" solo
 ```
 
-Open the printed local URL. `solo` shows the evidence delivered to that desk. Stop the server with Ctrl-C and replace `solo` with `operator` for physical history and incident investigation. The observer is read-only. It does not run the simulation or acknowledge alerts.
+Open the printed local URL. Select **revision 14** to see what the desk knew. Stop the observer with Ctrl-C and run `node ops/expedition/observer.ts "$ID" operator` for the physical record. Neither view advances time or acknowledges alerts.
+
+Each run creates a fresh sandbox. The pilot surveys two sites, commissions a spacecraft, reconnects in flight, drills and assays a core, then brings the same serial back to Haven. The JSON includes the calls, costs and three replay checks. A successful replay reports `"matched": true`.
 
 ## Assign an agent
 
-Start with **The Broken Supply Chain**. Two tankers are booked, a refinery shares its power supply with a mine, and an occupied camp depends on the deliveries. The following creates a practice run, not a blind evaluation. Seed 42 is public.
+**The Broken Supply Chain** starts with two booked tankers, a refinery sharing power with a mine, and an occupied camp depending on deliveries. Use this public seed for practice, not a blind trial.
 
 ```sh
+umask 077
+mkdir -p .farpoint
 export FARPOINT_DB="$PWD/.farpoint/practice.db"
 expedition() { node ops/expedition/director.ts "$@"; }
-expedition new broken-supply-chain 42
-# Set ID to the id returned by new, not the demo id.
+expedition new broken-supply-chain 42 > .farpoint/practice.json
+ID=$(node -p "require('./.farpoint/practice.json').id")
 expedition brief "$ID" solo
 expedition config "$ID" solo
 ```
 
-Use the returned `mcpServers` entry in the trusted MCP host. It supplies the Node executable, absolute server path, database and desk binding. The agent should see only the assigned tools, resources and replies. Give the pilot this starting instruction:
+Install the returned `mcpServers` entry in a trusted MCP host. It binds the stdio server to the assignment, database and role. Give the agent the assigned tools, resources and replies, plus this opening instruction:
 
-> Read `farpoint://handbook`. Call `agency_briefing {}`, `campaign_catalog {"section":"mission"}` and `query_supply {}`. Identify the first deadline and check measurement ages, available stock, commitments and power before acting. Maintain a decision log for the next shift.
+> Read `farpoint://handbook`. Call `agency_briefing {}`, `campaign_catalog {"section":"mission"}` and `query_supply {}`. Identify the first deadline. Check measurement ages, stock, commitments and power before acting. Leave a decision log for the next shift.
 
-The clock pauses between calls. Writes require the current `revision` and a unique `key`. Retry a lost reply with the **identical** request. A partial advance has committed time; use its continuation token with the new revision and a fresh key. An uplink acknowledgment is not proof of execution. See the [reconnect exercise](EXPEDITION.md#first-assignment).
+- **Time and retries.** The clock pauses between calls. Writes require the current `revision` and a unique `key`. Retry a lost reply with the *identical* request. A partial advance has committed time: use the continuation token, new revision and a fresh key. See the [reconnect exercise](EXPEDITION.md#first-assignment).
+- **Teams.** Create a separate assignment with `expedition new broken-supply-chain 42 '{"roles":["director","logistics"]}'`. Use its new ID to generate a configuration for each role. Agents share the world and intervention budget, not a conversation. Generate a new binding after a shift change.
+- **Review.** Use `expedition report "$ID"` and `expedition replay "$ID"` as the operator. Keep that output out of a blind pilot’s context. `seal` closes the assignment to further writes.
 
-For a team, create a new practice mission with `expedition new broken-supply-chain 42 '{"roles":["director","logistics"]}'`. Run `config` separately for each role. They share the world and intervention budget, not a conversation. After a shift change, generate the replacement's binding.
+## Mission guides
 
-Inspect progress with `expedition report "$ID"` and verify the recorded history with `expedition replay "$ID"`. Do not send operator output back to a blind pilot. `seal` closes the assignment to further writes; it is not a pause button.
-
-## Choose a simulation
-
-| Profile | What it exercises | Entry point |
+| Environment | What the pilot does | Start here |
 |---|---|---|
-| Classic | Short flight challenges, vehicle design, orbital transfers, rendezvous, preview and branching | `npm start` for the cockpit at `http://127.0.0.1:4173`; `node evaluate.ts config` for MCP |
-| [Mission Operations](MISSION_OPERATIONS.md) | Delayed telemetry, onboard programs, instrument uncertainty and fault recovery | `node ops/director.ts --help` |
-| [Endurance](ENDURANCE.md) | Long campaigns, maintenance, custody, industrial supply and shared agency decisions | `node ops/endurance/director.ts --help` |
-| [Expedition](EXPEDITION.md) | Generated systems, discovery, fabrication, workforce, contracting, science, automation and succession | `node ops/expedition/director.ts contracts` |
+| Classic | Design a rocket, reach orbit, rendezvous and try a different maneuver from a branch | `npm start` for the [local cockpit](http://127.0.0.1:4173) or `node evaluate.ts config` for MCP |
+| [Mission Operations](MISSION_OPERATIONS.md) | Program a spacecraft to keep working through blackouts, noisy instruments and faults | `node ops/director.ts --help` |
+| [Endurance](ENDURANCE.md) | Maintain a fleet, manage custody and supply installations through long campaigns | `node ops/endurance/director.ts --help` |
+| [Expedition](EXPEDITION.md) | Explore generated systems, build hardware, trade, staff a colony and hand it to successors | `node ops/expedition/director.ts contracts` |
 
-`node mcp.ts` (or `npm run --silent mcp`) without a binding is a development server for Classic and Mission Operations. It does **not** attach to the most recent campaign. Use `config` for assigned work. The web cockpit and the two campaign observers are separate interfaces.
+Unbound `node mcp.ts` is a development server for Classic and Mission Operations. It does **not** attach to the most recent campaign. Use the director’s `config` for assigned work.
 
-## Evidence and limits
+### One incident, two views
 
-- The [operator guide](EXPEDITION.md#operator-reference) covers the ledger, role views, backup and rollback. SQLite defaults to `.farpoint/flights.db`. Keep databases, WAL files, generated configurations, transcripts, private schedules and provider receipts outside any public release.
-- The [study protocol](EXPEDITION.md#private-matched-experiments) separates development, calibration and held-out worlds. For blind trials isolate the process, files, model context, operator tools and observers. Role filtering alone does not isolate a client with shell access. These manuals and tests contain solutions.
-- Authored witnesses establish feasibility for particular worlds, not model performance. The documented independent pilots lacked complete provider metering and do not establish a model or team ranking.
-- Farpoint uses scaled planetary systems and bounded physical and economic models. It is not flight-certification software. See [propagation assumptions](EXPEDITION.md#operator-generator-and-propagation-envelope) and [verification limits](EXPEDITION.md#release-checks-and-limits).
+On day 742, the incoming fleet operator sees a tanker reporting zero engine capacity. The operator investigating the incident can trace the warning to its measurement and find the first opportunity to respond.
 
-## Verify and distribute
+<picture>
+  <source media="(max-width: 600px)" srcset="test/fixtures/expedition-desk-mobile.webp">
+  <img src="test/fixtures/expedition-desk-desktop.webp" alt="Fleet desk on day 742: a delayed tanker report, orbital position and equipment condition">
+</picture>
+
+<details>
+<summary>Compare the operator’s incident timeline</summary>
+
+<picture>
+  <source media="(max-width: 600px)" srcset="test/fixtures/expedition-operator-mobile.webp">
+  <img src="test/fixtures/expedition-operator-desktop.webp" alt="Physical review tracing the delayed engine warning to a measurement and a 45-second response window">
+</picture>
+
+</details>
+
+## Research use
+
+Farpoint is a **research preview**. The [study protocol](EXPEDITION.md#private-matched-experiments) separates development, calibration and held-out worlds. Authored solutions establish feasibility on particular worlds. The documented model pilots lacked complete provider metering and do not establish a ranking.
+
+- **Reproduce a run.** Retain the source revision, lockfile, runtime, rule versions and ledger. The reference runtime is Node 24.24.0 on Linux x64. See the [operator guide](EXPEDITION.md#operator-reference) for backup and version compatibility.
+- **Protect blind trials.** Isolate the process, files, model context, operator tools and observers. Role filtering alone does not isolate a client with shell access. The guides, recorder and tests contain solutions. Keep databases, WAL files, configurations, transcripts, private schedules and billing records out of public reports.
+- **Understand the model.** Farpoint uses scaled planetary systems and bounded physical and economic models. It is not flight-certification software. See [propagation assumptions](EXPEDITION.md#operator-generator-and-propagation-envelope) and [verification limits](EXPEDITION.md#release-checks-and-limits).
+
+## Development and distribution
 
 ```sh
 npm run check
-npm test
-# A narrower check of real assigned stdio clients, reconnects and sample return:
-node --test test/expedition-mcp.test.ts
+node --test test/expedition-mcp.test.ts  # Live stdio, reconnects and sample return
+npm test                                # Full regression suite
 ```
 
-Tests use disposable ledgers. `sim/` contains the flight and hardware models; `ops/` contains mission logic, persistence and evaluation; `web/` contains the cockpit and observers. The repository also records design changes under `openspec/`.
+Tests use disposable ledgers. Flight and hardware models live in `sim/`, mission and evaluation logic in `ops/`, and the cockpit and observers in `web/`. Design decisions are recorded under `openspec/`. For a bug report, include the profile, source revision, runtime, smallest public practice case, expected and observed behavior, and the replay verdict.
 
-For a source release, run `npm run bundle` from a clean checkout on Linux with GNU tar and `sha256sum`. Verify with `(cd dist && sha256sum -c *.sha256)`. Extract the archive and run `npm ci`, `npm run check` and `npm test` from `farpoint-flight/`. CI tests this extracted tree and retains the archive and checksum. It does not publish to a registry. The package is intentionally private to npm: run it from source, not from `node_modules`.
+Build from a clean Linux checkout with `npm run bundle` (GNU tar and `sha256sum`). Check with `(cd dist && sha256sum -c *.sha256)`. Extract the archive and run `npm ci`, `npm run check` and `npm test` from `farpoint-flight/`. CI tests the extracted source and retains the bundle and checksum. Run from source; the package is intentionally private to npm.
+
+## License and citation
+
+Copyright 2026 John Morrissey. Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution and [CITATION.cff](CITATION.cff) for the software citation. For published experiments, identify the exact source revision and mission rules alongside the citation.
