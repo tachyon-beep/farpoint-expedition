@@ -1,0 +1,113 @@
+import { createFlight, telemetry } from '../sim/flight.ts'
+import type { Catalog, Design, StageSpec } from '../sim/types.ts'
+import { button, dialog, el, escape, input, integer, list, select, text } from './ui-instruments.ts'
+
+export function workshop(catalog: Catalog, start: (scenario: string, design: Design, assists: boolean, seed: number) => void) {
+  const form = el<HTMLFormElement>('configuration')
+  const scenario = select('scenario'), preset = select('design'), custom = el<HTMLFieldSetElement>('custom'), stack = el('stack')
+  const options = (values: Record<string, { name: string }>) => Object.entries(values).map(([id, value]) => `<option value="${escape(id)}">${escape(value.name)}</option>`).join('')
+  scenario.innerHTML = catalog.scenarios.map(s => `<option value="${escape(s.id)}">${escape(s.name)} · ${escape(s.start)}</option>`).join('')
+  preset.innerHTML = options(catalog.designs)
+  const engineOptions = options(catalog.engines), tankOptions = options(catalog.tanks)
+
+  function stageEditor(spec: StageSpec) {
+    const card = document.createElement('section')
+    card.className = 'part'
+    card.innerHTML = `<div class="row"><b class="grow"></b><button type="button" class="small" data-move="-1" aria-label="Fire earlier">↑</button><button type="button" class="small" data-move="1" aria-label="Fire later">↓</button><button type="button" class="small" data-remove>Remove</button></div>
+      <div class="pair"><label>Engine<select name="engine">${engineOptions}</select></label><label>Count<input type="number" min="1" max="8" name="engines" required></label></div>
+      <div class="pair"><label>Tank<select name="tank">${tankOptions}</select></label><label>Count<input type="number" min="1" max="12" name="tanks" required></label></div><small></small>`
+    for (const key of ['engine','engines','tank','tanks'] as const) card.querySelector<HTMLInputElement | HTMLSelectElement>(`[name=${key}]`)!.value = String(spec[key])
+    return card
+  }
+
+  function design(): Design {
+    if (custom.disabled) return catalog.designs[preset.value]
+    const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement
+    const stages = Array.from(stack.children, node => {
+      const value = (name: string) => node.querySelector<HTMLInputElement | HTMLSelectElement>(`[name=${name}]`)!.value
+      return { engine: value('engine'), engines: +value('engines'), tank: value('tank'), tanks: +value('tanks') }
+    })
+    return { name: field('name').value.trim(), payload: field('payload').valueAsNumber, chutes: field('chutes').valueAsNumber,
+      shield: field('shield').checked, legs: field('legs').checked, stages }
+  }
+
+  function summary() {
+    const cards = stack.children
+    button('add-stage').disabled = cards.length >= 8
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i]
+      card.querySelector('b')!.textContent = `Stage ${i+1}`
+      card.querySelector<HTMLButtonElement>('[data-move="-1"]')!.disabled = i === 0
+      card.querySelector<HTMLButtonElement>('[data-move="1"]')!.disabled = i === cards.length - 1
+      card.querySelector<HTMLButtonElement>('[data-remove]')!.disabled = cards.length === 1
+    }
+    if (!form.checkValidity()) {
+      text('assembly', 'Complete the highlighted fields to calculate vehicle performance.')
+      return
+    }
+    const draft = design()
+    if (!custom.disabled) draft.stages.forEach((s, i) => {
+      const e = catalog.engines[s.engine]
+      cards[i].querySelector('small')!.textContent = `${integer(e.thrust*s.engines/1000)} kN vacuum · ${e.isp} s Isp · ${integer(catalog.tanks[s.tank].capacity*s.tanks)} kg fuel`
+    })
+    const t = telemetry(createFlight(draft))
+    el('assembly').innerHTML = list([['Launch mass', `${integer(t.mass)} kg`], ['Haven pad TWR', t.twr.toFixed(2)], ['Vacuum Δv', `${integer(t.deltaV)} m/s`]])
+      + (t.twr <= 1 ? '<p class="warning">Not enough thrust for a Haven launch.</p>' : '')
+  }
+
+  function usePreset() {
+    custom.disabled = custom.hidden = true
+    stack.replaceChildren()
+    text('customize', 'Customize')
+    summary()
+  }
+  function chooseScenario() {
+    const selected = catalog.scenarios[scenario.selectedIndex]
+    text('scenario-info', selected.brief)
+    preset.value = selected.design
+    usePreset()
+  }
+  scenario.onchange = chooseScenario
+  preset.onchange = usePreset
+  button('customize').onclick = () => {
+    if (!custom.disabled) return usePreset()
+    custom.disabled = custom.hidden = false
+    text('customize', 'Reset')
+    const base = catalog.designs[preset.value]
+    for (const name of ['name', 'payload', 'chutes', 'shield', 'legs'] as const) {
+      const control = form.elements.namedItem(name) as HTMLInputElement
+      if (control.type === 'checkbox') control.checked = Boolean(base[name])
+      else control.value = String(base[name])
+    }
+    stack.replaceChildren(...base.stages.map(stageEditor))
+    summary()
+  }
+  button('add-stage').onclick = () => {
+    const stages = catalog.designs[preset.value].stages
+    const next = stageEditor(stages[stages.length - 1])
+    stack.append(next)
+    summary()
+    next.scrollIntoView({ block: 'center' })
+  }
+  stack.onclick = e => {
+    const target = (e.target as Element).closest('button')
+    if (!target) return
+    const section = target.closest('.part')!
+    if (target.hasAttribute('data-remove')) section.remove()
+    else if (target.dataset.move === '1') section.nextElementSibling!.after(section)
+    else section.previousElementSibling!.before(section)
+    summary()
+  }
+  form.oninput = summary
+  form.onsubmit = e => {
+    e.preventDefault()
+    start(scenario.value, design(), input('assists').checked, input('seed').valueAsNumber)
+  }
+  return (id: string) => {
+    form.reset()
+    scenario.value = id
+    chooseScenario()
+    dialog('workshop').showModal()
+    dialog('workshop').scrollTop = 0
+  }
+}

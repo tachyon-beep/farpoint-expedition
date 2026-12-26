@@ -1,0 +1,175 @@
+import { createFlight, designs, engines, event, tanks, telemetry } from './flight.ts'
+import { DEG, add, dot, norm, scale, sub, unit } from './math.ts'
+import { bodies, elements, ephemeris } from './orbit.ts'
+import type { Catalog, Design, Flight, Orbit, Scenario, State, Station, Vec, View } from './types.ts'
+
+// Ephemeral quantities (orbits, score, target position) are never cached in a save.
+export interface Run {
+  id: string
+  revision: number
+  scenario: string
+  seed: number
+  assists: boolean
+  flight: Flight
+  milestones: boolean[]
+  samples: string[]
+  sent: string[]
+  docked: boolean
+  calls: number
+}
+
+type Rule = [string, (run: Run, orbit: Orbit) => boolean]
+const parkingOrbit = '120 km Haven orbit'
+type Contract = Scenario & { rules: Rule[] }
+const space: Rule = ['Climb above the 80 km atmosphere', ({ flight: f }) => f.body === 'haven' && f.maxAltitude >= 80_000]
+const returnHome: Rule = ['Touch down safely on Haven', ({ flight: f }) => f.body === 'haven' && f.status === 'landed']
+const enter = (id: string): Rule => [`Enter ${bodies[id].name}’s sphere of influence`, ({ flight: f }) => f.body === id]
+const safeOrbit = (o: Orbit, lo: number, hi: number) => o.periapsis >= lo && o.apoapsis !== null && o.apoapsis <= hi
+const landLune: Rule = ['Land intact on Lune', ({ flight: f }) => f.body === 'lune' && f.status === 'landed']
+const luneSample: Rule = ['Collect a Lune surface sample', r => r.samples.includes('lune')]
+const contracts: Contract[] = [
+  {
+    id: 'orbit', name: 'First light', start: 'Haven launchpad', design: 'pioneer',
+    brief: 'Lift off and establish a low orbit around Haven. Both apsides must lie between 90 and 200 km.',
+    rules: [space, ['Reach orbital speed (2.4 km/s)', ({ flight: f }) => f.body === 'haven' && norm(f.v) >= 2400],
+      ['Hold a 90–200 km orbit', ({ flight: f }, o) => f.body === 'haven' && safeOrbit(o, 90_000, 200_000)]],
+  }, {
+    id: 'recovery', name: 'There and back', start: 'Haven launchpad', design: 'pioneer',
+    brief: 'Fly a suborbital sounding mission and recover the capsule. Jettison the stack and arm chutes for entry.',
+    rules: [space, returnHome],
+  }, {
+    id: 'academy', name: 'High tide', start: parkingOrbit, design: 'skiff',
+    brief: 'Raise a circular parking orbit to 200 km (±10 km). Use two burns separated by a coast.',
+    rules: [['Raise apoapsis to at least 190 km', (_, o) => o.apoapsis !== null && o.apoapsis >= 190_000],
+      ['Both apsides within 190–210 km', ({ flight: f }, o) => f.body === 'haven' && safeOrbit(o, 190_000, 210_000)]],
+  }, {
+    id: 'entry', name: 'Homeward', start: parkingOrbit, design: 'skiff',
+    brief: 'Deorbit and recover intact. Protect the capsule through peak heating and deploy parachutes.',
+    rules: [['Descend into the atmosphere', ({ flight: f }) => f.body === 'haven' && norm(f.r) < bodies.haven.radius + 80_000], returnHome],
+  }, {
+    id: 'polar', name: 'Meridian', start: 'Haven launchpad', design: 'pioneer',
+    brief: 'Launch a polar cartography mission. Account for eastward pad velocity.',
+    rules: [space, ['Reach 85–95° inclination in a 100–350 km orbit', ({ flight: f }, o) => f.body === 'haven' && safeOrbit(o, 100_000, 350_000) && Math.abs(o.inclination - 90) <= 5]],
+  }, {
+    id: 'relay', name: 'Fixed star', start: parkingOrbit, design: 'skiff',
+    brief: 'Place a relay in synchronous equatorial orbit around Haven. Match the 28,800 second day.',
+    rules: [['Raise apoapsis above 4,000 km', (_, o) => (o.apoapsis ?? 0) > 4e6],
+      ['Period ±1%, eccentricity <0.01, inclination <1°', ({ flight: f }, o) => f.body === 'haven' && Math.abs((o.period ?? 0) / bodies.haven.rotation - 1) < .01 && o.eccentricity < .01 && o.inclination < 1]],
+  }, {
+    id: 'rendezvous', name: 'Close quarters', start: parkingOrbit, design: 'skiff',
+    brief: 'Approach Waystation, a co-orbiting depot ahead of you. Match velocity before capturing the docking ring.',
+    rules: [['Approach within 50 m', r => (station(r)?.distance ?? Infinity) <= 50], ['Dock within 10 m at ≤1 m/s', r => r.docked]],
+  }, {
+    id: 'moonshot', name: 'Silver arc', start: parkingOrbit, design: 'skiff',
+    brief: 'Time an injection to Lune, cross the gravity boundary and capture into a stable low orbit.',
+    rules: [enter('lune'), ['Capture with both apsides at 10–150 km', ({ flight: f }, o) => f.body === 'lune' && safeOrbit(o, 10_000, 150_000)]],
+  }, {
+    id: 'descent', name: 'Dustfall', start: '12 km above Lune', design: 'skiff',
+    brief: 'Brake to a soft landing, sample the surface and radio results to Haven.',
+    rules: [landLune, luneSample, ['Transmit sample data to Haven', r => r.sent.includes('lune')]],
+  }, {
+    id: 'odyssey', name: 'Long way home', start: 'Haven launchpad', design: 'voyager',
+    brief: 'Launch, land on Lune, collect rock, then return the sample safely to Haven.',
+    rules: [space, enter('lune'), landLune, luneSample, returnHome],
+  }, {
+    id: 'vesper', name: 'Violet frontier', start: parkingOrbit, design: 'voyager',
+    brief: 'Escape Haven, intercept Vesper around Sol and establish a bound orbit above its atmosphere.',
+    rules: [enter('sol'), enter('vesper'), ['Stable Vesper orbit', ({ flight: f }, o) => f.body === 'vesper' && safeOrbit(o, bodies.vesper.atmosphere, bodies.vesper.soi - bodies.vesper.radius)]],
+  },
+]
+
+export const catalog: Catalog = {
+  scenarios: contracts.map(({ rules, ...scenario }) => scenario), bodies, designs, engines, tanks,
+}
+
+function contract(id: string) {
+  const result = contracts.find(c => c.id === id)
+  if (!result) throw new Error(`Unknown scenario: ${id}`)
+  return result
+}
+
+function circle(radius: number, angle: number, mu: number): State {
+  const x = Math.cos(angle), y = Math.sin(angle)
+  return { r: [x * radius, y * radius, 0], v: scale([-y, x, 0], Math.sqrt(mu / radius)) }
+}
+
+// Deterministic phase variation; seed zero gives the baseline start.
+function phase(seed: number) {
+  return ((Math.imul(seed, 2654435761) >>> 0) / 2**32) * 2 * Math.PI
+}
+
+export function start(id: string, scenario: string, design?: Design, assists = true, seed = 0): Run {
+  const c = contract(scenario)
+  const f = createFlight(design ?? designs[c.design])
+  const angle = phase(seed)
+  if (scenario === 'descent') {
+    f.body = 'lune'
+    const dir = (bodies.lune.phase + 180) * DEG + .4 * Math.sin(angle)
+    const up: Vec = [Math.cos(dir), Math.sin(dir), 0]
+    f.r = scale(up, bodies.lune.radius + 12_000)
+    f.v = add(scale(up, -95), scale([-up[1], up[0], 0], 125 + 25 * Math.sin(angle)))
+    f.axis = up
+    f.status = 'flying'
+  } else if (c.start === parkingOrbit) {
+    Object.assign(f, circle(bodies.haven.radius + 120_000, angle, bodies.haven.mu))
+    f.axis = unit(f.v)
+    f.status = 'flying'
+  } else if (seed) {
+    f.axis = [Math.cos(angle), Math.sin(angle), 0]
+    f.r = scale(f.axis, bodies.haven.radius)
+    f.v = scale([-f.axis[1], f.axis[0], 0], bodies.haven.radius * 2 * Math.PI / bodies.haven.rotation)
+  }
+  f.maxAltitude = norm(f.r) - bodies[f.body].radius
+  f.events = []
+  event(f, `${c.name} · ${c.start}`)
+  return { id, scenario, revision: 0, calls: 0, assists, seed, flight: f, samples: [], sent: [], docked: false, milestones: c.rules.map(() => false) }
+}
+
+export function station(run: Run): Station | null {
+  const f = run.flight
+  if (run.scenario !== 'rendezvous' || f.body !== 'haven') return null
+  const radius = bodies.haven.radius + 120_000
+  const lead = 250 + 150 * Math.sin(phase(run.seed))
+  const orbit = circle(radius, phase(run.seed) + lead / radius + f.t * Math.sqrt(bodies.haven.mu / radius**3), bodies.haven.mu)
+  return { ...orbit, name: 'Waystation', distance: norm(sub(orbit.r, f.r)), relativeSpeed: norm(sub(orbit.v, f.v)) }
+}
+
+export function linkAvailable(f: Flight): boolean {
+  if (f.body === 'haven') return true
+  // Parent-centred radio ray from the spacecraft to Haven. Check local horizon occultation.
+  function solarPosition(id: string): Vec {
+    const p = bodies[id].parent
+    return p ? add(solarPosition(p), ephemeris(id, f.t).r) : [0, 0, 0]
+  }
+  const ray = unit(sub(sub(solarPosition('haven'), solarPosition(f.body)), f.r))
+  return norm(add(f.r, scale(ray, Math.max(0, -dot(f.r, ray))))) >= bodies[f.body].radius - .01
+}
+
+// Milestones latch in order, including inside a batch or a long coast. A crash always fails the flight.
+export function assess(run: Run) {
+  const f = run.flight
+  if (f.status === 'destroyed') return
+  let next = run.milestones.indexOf(false)
+  if (next < 0) return
+  const rules = contract(run.scenario).rules
+  const orbit = elements(f, bodies[f.body])
+  while (next < rules.length && rules[next][1](run, orbit)) {
+    run.milestones[next] = true
+    event(f, `Objective met · ${rules[next][0]}`)
+    next++
+  }
+}
+
+export function view(run: Run): View {
+  const c = contract(run.scenario)
+  const goals = c.rules.map(([text], i) => ({ text, achieved: run.milestones[i] }))
+  const failed = run.flight.status === 'destroyed'
+  const complete = run.milestones.every(Boolean)
+  return {
+    id: run.id, revision: run.revision, calls: run.calls, assists: run.assists,
+    flight: run.flight, telemetry: telemetry(run.flight), station: station(run), docked: run.docked, samples: run.samples,
+    mission: { id: c.id, name: c.name, brief: c.brief, goals },
+    outcome: failed ? 'failed' : complete ? 'success' : 'active',
+    score: failed ? 0 : Math.round(100 * run.milestones.filter(Boolean).length / goals.length),
+  }
+}

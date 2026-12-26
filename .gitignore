@@ -1,0 +1,4 @@
+node_modules/
+.farpoint/
+*.log
+.DS_Store

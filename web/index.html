@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#10161f">
+  <title>Farpoint · Mission Control</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath fill='%23ff874a' d='M1 35 23 4h14L15 35zm18 0 8-11 8 11z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <svg viewBox="0 0 44 40" aria-hidden="true"><path fill="currentColor" d="M1 35 23 4h14L15 35zm18 0 8-11 8 11z"/><path d="M2 30 43 13" stroke="#10161f" stroke-width="2.5"/></svg>
+      FARPOINT
+    </div>
+    <nav aria-label="Camera" class="camera">
+      <div class="toggle">
+        <button id="flight" aria-pressed="true" title="Flight view (M)"><svg viewBox="0 0 24 24"><path d="M8 15 5 12l4-1c3-5 7-7 12-8-1 5-3 9-8 12l-1 4-3-3zM4 17l-2 5 5-2"/><circle cx="15" cy="9" r="1"/></svg>Flight</button>
+        <button id="map" aria-pressed="false" title="Orbital map (M)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><ellipse cx="12" cy="12" rx="11" ry="6" transform="rotate(-35 12 12)"/><circle cx="6" cy="9" r="1.8" fill="currentColor"/></svg>Map</button>
+      </div>
+      <button class="icon" id="reset" aria-label="Reset camera" title="Reset camera"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/><circle cx="12" cy="12" r="1"/></svg></button>
+    </nav>
+    <div class="timebar">
+      <div class="time"><span id="clock-label" class="kicker">Mission time</span><span id="met">T+00:00:00</span></div>
+      <div class="transport">
+        <button id="play" aria-label="Play" title="Play (Space)" data-fly><svg viewBox="0 0 24 24"><path fill="currentColor" d="M7 5v14l12-7z"/></svg></button>
+        <button id="step" title="Advance one second" data-fly>+1 s</button>
+        <select aria-label="Time warp" title="Time warp" id="warp" data-fly><option value="1">1×</option><option value="2">2×</option><option value="5">5×</option><option value="10">10×</option><option value="50">50×</option><option value="100">100×</option><option value="1000">1k×</option><option value="10000">10k×</option></select>
+      </div>
+    </div>
+    <nav class="files" aria-label="Missions">
+      <button class="icon" id="help" aria-label="Flight guide" title="Flight guide (?)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.6 2.6 0 1 1 4.3 2c-1.3 1.1-1.8 1.3-1.8 2.8M12 17h.01"/></svg></button>
+      <button id="runs-open"><svg viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6m3-3v6l3 2"/></svg>Runs</button>
+      <button id="new-open"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New mission</button>
+    </nav>
+  </header>
+  <main>
+    <section class="viewport" aria-label="Spacecraft view">
+      <div id="scene"></div>
+      <div id="notice" role="status">Connecting to mission control…</div>
+    </section>
+    <section class="strip" aria-label="Trajectory telemetry">
+      <div><span class="kicker"><svg viewBox="0 0 24 24"><path d="M2 19h20M12 15V3M7 8l5-5 5 5"/></svg>Altitude</span><strong id="altitude">—</strong><small id="reference"></small></div>
+      <div><span class="kicker"><svg viewBox="0 0 24 24"><path d="M3 18a10 10 0 1 1 18 0M12 14l5-6"/><circle cx="12" cy="14" r="1"/></svg>Surface<span> speed</span></span><strong id="speed">—</strong><small id="orbital-speed"></small></div>
+      <div><span class="kicker"><svg viewBox="0 0 24 24"><path d="M12 3v18M7 8l5-5 5 5M7 16l5 5 5-5"/></svg>Vertical<span> speed</span></span><strong id="vertical">—</strong><small id="horizontal"></small></div>
+      <div><span class="kicker"><svg viewBox="0 0 24 24"><path d="M2 18Q12-4 22 18"/><circle cx="12" cy="7" r="2.5" fill="currentColor"/></svg>Apoapsis</span><strong id="apo">—</strong><small id="to-apo"></small></div>
+      <div><span class="kicker"><svg viewBox="0 0 24 24"><path d="M2 6Q12 28 22 6"/><circle cx="12" cy="17" r="2.5" fill="currentColor"/></svg>Periapsis</span><strong id="peri">—</strong><small id="to-peri"></small></div>
+    </section>
+    <aside aria-label="Mission console">
+      <div id="state-banner" hidden><span id="state-text"></span><button id="leave-state"></button></div>
+      <section class="mission">
+        <div class="row">
+          <div><span id="status" class="kicker">Standby</span><button id="objective" aria-expanded="false"><span id="mission-name">Mission</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></div>
+          <div class="score" title="Mission score out of 100"><strong id="score">0</strong><small>Score</small></div>
+        </div>
+        <p id="brief" hidden></p>
+        <ul id="goals"></ul>
+      </section>
+      <nav class="tabs" aria-label="Console panels">
+        <button data-tab="pilot" aria-pressed="true">Pilot</button><button data-tab="plan" aria-pressed="false">Plan</button><button data-tab="systems" aria-pressed="false">Systems</button><button data-tab="log" aria-pressed="false">Log</button>
+      </nav>
+      <section id="pilot" class="panel">
+        <section class="ship">
+          <div id="schematic" aria-hidden="true"></div>
+          <div>
+            <div class="row"><h2 id="ship-name"></h2><small id="stage-count"></small></div>
+            <div class="row"><span class="muted" id="tank-name">Propellant</span><output id="fuel"></output></div>
+            <div class="gauge"><div id="fuel-level"></div></div>
+            <div class="row metrics"><span>Δv <b id="dv"></b></span><span>TWR <b id="twr"></b></span></div>
+          </div>
+        </section>
+        <div id="launch-row" class="actions">
+          <button id="launch" class="primary" data-fly><svg viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></svg><span id="launch-label">Launch</span></button>
+          <button id="guided" data-fly><svg viewBox="0 0 24 24"><path d="M3 21 12 3l9 18-9-5z"/></svg><span id="guided-label">Auto ascent</span></button>
+        </div>
+        <p id="pilot-hint" class="hint"></p>
+        <fieldset id="manual" data-fly>
+          <section class="power">
+            <div class="row"><label for="throttle" class="kicker">Throttle</label><output id="power-level" for="throttle">0%</output></div>
+            <div class="row"><button id="idle" title="Cut throttle (X)">Cut</button><input id="throttle" type="range" min="0" max="100" step="1" value="0"><button id="max" title="Maximum throttle (Z)">Max</button></div>
+          </section>
+          <label class="row mode"><span class="kicker">Attitude</span><select id="mode">
+            <option value="pitch">Pitch &amp; heading</option><option value="prograde">Prograde</option><option value="retrograde">Retrograde</option><option value="normal">Normal</option><option value="antinormal">Anti-normal</option><option value="radial">Radial out</option><option value="inward">Radial in</option><option value="surfaceRetrograde">Surface retrograde</option><option value="hold">Inertial hold</option>
+          </select></label>
+          <div class="pair" id="angles">
+            <label>Pitch (°)<input type="number" min="-90" max="90" step="any" required id="pitch"></label>
+            <label>Heading (°)<input type="number" min="0" max="360" step="any" required id="heading"></label>
+          </div>
+          <div class="actions">
+            <button id="stage" title="Jettison current stage"><svg viewBox="0 0 24 24"><path d="M5 9 12 4l7 5-7 4zM5 15l7 5 7-5"/></svg>Stage</button>
+            <button id="chute"><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 0 1 18 0H3l9 10 9-10M12 21V11m-4 0c0-5 2-9 4-9s4 4 4 9"/></svg><span id="chute-label">Arm chute</span></button>
+          </div>
+        </fieldset>
+        <div id="context-actions" class="actions"><button id="dock" data-fly></button><button id="sample" data-fly>Take sample</button><button id="transmit" data-fly>Transmit</button></div>
+        <div class="row stress"><span>Heat <b id="heat"></b></span><span>Q <b id="pressure"></b></span><span>Load <b id="load"></b></span></div>
+      </section>
+      <section id="plan" class="panel" hidden>
+        <form id="planner">
+          <fieldset data-fly>
+            <label class="kicker" for="maneuver">Maneuver</label>
+            <select id="maneuver" name="op">
+              <option value="burn">Vector burn</option><option value="advance">Advance time</option>
+              <option value="transfer">Body transfer</option>
+              <optgroup label="Guidance"><option value="ascent">Auto ascent</option><option value="circularize">Circularize</option><option value="land">Auto land</option></optgroup>
+            </select>
+            <div id="plan-fields"></div>
+            <p class="hint" id="plan-help"></p>
+            <button class="primary wide" id="preview" type="submit">Preview maneuver</button>
+          </fieldset>
+        </form>
+        <div id="result" hidden><div id="forecast"></div><div class="actions"><button id="edit-plan">Edit plan</button><button id="execute" class="primary">Execute</button></div></div>
+      </section>
+      <section id="systems" class="panel" hidden></section>
+      <section id="log" class="panel" hidden>
+        <div class="row"><h2>Flight events</h2><button class="small" id="fork">Fork run</button></div>
+        <ol id="events"></ol>
+        <div class="row"><button class="small" id="report-open">Evaluation report</button><a id="export" download>Download JSON</a></div>
+        <div class="row"><h2>Command history</h2><small id="calls"></small></div>
+        <ol id="history"></ol>
+      </section>
+    </aside>
+  </main>
+  <dialog id="report" aria-labelledby="report-title">
+    <header><h1 id="report-title">Evaluation report</h1><button class="icon" data-close aria-label="Close">×</button></header>
+    <div class="dialog-inner" id="report-data"></div>
+  </dialog>
+  <dialog id="workshop" aria-labelledby="new-title">
+    <header><h1 id="new-title">New mission</h1><button class="icon" data-close aria-label="Close">×</button></header>
+    <form id="configuration">
+      <label>Scenario<select id="scenario"></select></label>
+      <p id="scenario-info"></p>
+      <div class="pair"><label class="check"><input id="assists" type="checkbox" checked>Enable flight guidance</label><label>Scenario seed<input id="seed" type="number" min="0" max="4294967295" value="0" required></label></div>
+      <div class="row"><label class="grow">Vehicle<select id="design"></select></label><button id="customize" type="button">Customize</button></div>
+      <fieldset id="custom" hidden disabled>
+        <label>Vehicle name<input id="vehicle-name" name="name" maxlength="40" required pattern=".*\S.*"></label>
+        <div class="pair"><label>Payload (kg)<input type="number" min="0" max="20000" step="any" name="payload" required></label><label>Parachutes<input type="number" min="0" max="8" name="chutes" required></label></div>
+        <div class="pair"><label class="check"><input type="checkbox" name="shield">Heat shield</label><label class="check"><input type="checkbox" name="legs">Landing legs</label></div>
+        <div class="row"><h2>Stages · firing order</h2><button id="add-stage" class="small" type="button">+ Add stage</button></div>
+        <div id="stack"></div>
+      </fieldset>
+      <div id="assembly"></div>
+      <footer><button type="button" data-close>Cancel</button><button class="primary" type="submit">Start mission</button></footer>
+    </form>
+  </dialog>
+  <dialog id="runs" aria-labelledby="runs-title">
+    <header><h1 id="runs-title">Mission runs</h1><button class="icon" data-close aria-label="Close">×</button></header>
+    <div class="dialog-inner">
+      <p>Changes are saved automatically. Watch a run to follow another pilot or an MCP agent without taking control.</p>
+      <form id="branch" class="row"><label class="grow">Fork current run at revision<input id="revision" type="number" min="0" required></label><button>Fork run</button></form>
+      <div class="row"><h2>Saved runs</h2><button class="small" id="refresh">Refresh</button></div>
+      <div id="run-list"></div>
+    </div>
+  </dialog>
+  <dialog id="guide" aria-labelledby="guide-title">
+    <header><h1 id="guide-title">Flight guide</h1><button class="icon" data-close aria-label="Close">×</button></header>
+    <div class="dialog-inner">
+      <h2>First orbit</h2>
+      <p>Choose <b>Auto ascent</b> on the pad, preview a 120 km orbit, then execute. Guidance flies the entire maneuver in one command. Use <b>Map</b> to see the resulting orbit. Try <b>High tide</b> under New mission to start in space.</p>
+      <h2>Fly it yourself</h2>
+      <p><b>Launch</b> ignites the engines and starts time. Fly east (heading 90°). Start vertical (pitch 90°), gradually pitch down as you climb and build horizontal speed. Stage when fuel runs out. Cut throttle when your apoapsis, the highest point, reaches 120 km.</p>
+      <p>Above Haven’s 80 km atmosphere, use <b>Plan → Circularize</b> at apoapsis or burn prograde near the top to raise your periapsis, the lowest point. To return, burn retrograde to lower periapsis into the atmosphere. Jettison the engine stack for capsule entry; arm the chute before landing.</p>
+      <h2>Fly to another world</h2>
+      <p>Try <b>Silver arc</b>. In <b>Plan → Body transfer</b>, target Lune at 50 km. Preview the encounter and check periapsis, then execute. You are now approaching on an escape trajectory. Use <b>Circularize → Periapsis</b> for capture. On airless bodies, landing guidance works below 200 km. Use a vehicle with legs.</p>
+      <h2>Connect a pilot</h2>
+      <p>From the project folder, run <code>node evaluate.ts config</code> to get a local MCP client entry. Open <b>Runs → Watch</b> to follow an agent. Use <code>node evaluate.ts --help</code> for restricted trials and deterministic replay. For team flights use distinct actor labels with the same database.</p>
+      <h2>Simulation limits</h2>
+      <p>Gravity switches at sphere-of-influence boundaries. Bodies follow circular orbits. Terrain is visual; contact uses a rotating sphere. The craft steers with a limited slew rate rather than simulated joint loads. Use 6 m/s or less for touchdown, 8 m/s with legs. The station captures within 10 m at 1 m/s or less.</p>
+      <h2>Time &amp; controls</h2>
+      <p>Time advances only during play, a step or a commanded maneuver. Use low warp during burns and descent. Changes to throttle and attitude take effect on the next step. <b>Runs</b> lets you fork from any saved revision to retry.</p>
+      <dl><dt>Play / pause</dt><dd>Space</dd><dt>Flight / map</dt><dd>M</dd><dt>Full / cut throttle</dt><dd>Z / X</dd><dt>Pitch up / down 5°</dt><dd>W / S</dd><dt>Heading left / right 5°</dt><dd>A / D</dd><dt>Flight guide</dt><dd>?</dd></dl>
+    </div>
+  </dialog>
+  <dialog id="confirm-stage" aria-labelledby="separate-title"><header><h1 id="separate-title">Jettison stage?</h1><button class="icon" data-close aria-label="Close">×</button></header><div class="dialog-inner"><p id="stage-warning"></p><footer><button data-close>Cancel</button><button id="separate" class="primary">Jettison</button></footer></div></dialog>
+  <noscript>Enable JavaScript to use mission control.</noscript>
+</body>
+</html>

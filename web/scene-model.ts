@@ -1,0 +1,302 @@
+import * as T from 'three'
+import type { Catalog, Flight, StageSpec, Vec } from '../sim/types.ts'
+import { add, sub, scale, unit, cross } from '../sim/math.ts'
+
+const tau = 2 * Math.PI
+const ivory = 0xf7f5eb, paint = 0xd3dce0, seam = 0x9bafba, black = 0x1c2631, steel = 0x506170
+const dark = 0x303f4b, orange = 0xff6824, copper = 0xd05c22, gold = 0xffb436
+const polar = (r: number, y: number, a: number): Vec => [r * Math.sin(a), y, r * Math.cos(a)]
+const up: Vec = [0, 1, 0]
+
+// Bake the many small struts, ribs, decals and panels into one indexed mesh per assembly.
+class Parts {
+  positions: number[] = []
+  normals: number[] = []
+  colors: number[] = []
+  indices: number[] = []
+  vertex(p: Vec, n: Vec, c: number) {
+    this.positions.push(...p)
+    this.normals.push(...n)
+    this.colors.push(c >> 16, (c >> 8) & 255, c & 255)
+  }
+  quad(a: Vec, b: Vec, c: Vec, d: Vec, color: number) {
+    const i = this.positions.length / 3, n = unit(cross(sub(b, a), sub(c, a)))
+    for (const p of [a, b, c, d]) this.vertex(p, n, color)
+    this.indices.push(i, i+1, i+2, i, i+2, i+3)
+  }
+  box(x: number, y: number, z: number, w: number, h: number, d: number, c: number, yaw = 0) {
+    const s = Math.sin(yaw), t = Math.cos(yaw)
+    const p = (a: number, b: number, f: number): Vec => [x + (a*w*t + f*d*s)/2, y + b*h/2, z + (f*d*t - a*w*s)/2]
+    for (const i of [-1, 1]) {
+      this.quad(p(-i,-1,i), p(i,-1,i), p(i,1,i), p(-i,1,i), c)
+      this.quad(p(i,-1,i), p(i,-1,-i), p(i,1,-i), p(i,1,i), c)
+      this.quad(p(-1,i,i), p(1,i,i), p(1,i,-i), p(-1,i,-i), c)
+    }
+  }
+  pipe(a: Vec, b: Vec, radius: number, color: number, count = 6) {
+    const y = unit(sub(b,a)), x = unit(cross(y, Math.abs(y[2]) > .95 ? up : [0,0,1])), z = cross(x,y)
+    const i = this.positions.length / 3
+    for (let j = 0; j < count; j++) {
+      const angle = tau*j/count, n = add(scale(x, Math.sin(angle)), scale(z, Math.cos(angle)))
+      const offset = scale(n, radius)
+      this.vertex(add(a,offset),n,color); this.vertex(add(b,offset),n,color)
+      const l = i+2*j, r = i+2*((j+1)%count)
+      this.indices.push(l,r,r+1,l,r+1,l+1)
+    }
+  }
+  hull(y: number, h: number, r: number, c: number, top = r, x = 0, z = 0, count = 40) {
+    const i = this.positions.length / 3
+    for (let j = 0; j < count; j++) {
+      const a = tau*j/count, n = unit(polar(h, r-top, a))
+      const point = (radius: number, altitude: number): Vec => [x + radius*Math.sin(a), altitude, z + radius*Math.cos(a)]
+      this.vertex(point(r,y),n,c); this.vertex(point(top,y+h),n,c)
+      this.vertex(point(r,y),[0,-1,0],c); this.vertex(point(top,y+h),up,c)
+      const l = i+4*j, t = i+4*((j+1)%count)
+      this.indices.push(l,t,t+1,l,t+1,l+1)
+      if (j > 0 && j+1 < count) this.indices.push(i+2,t+2,l+2,i+3,l+3,t+3)
+    }
+  }
+  // Curved stripe or marking resting on a tank skin.
+  patch(y: number, h: number, r: number, a: number, w: number, color: number, top = r) {
+    const n = Math.ceil(w*7)
+    for (let j=0; j<n; j++) {
+      const l = a - w/2 + w*j/n, t = l+w/n
+      this.quad(polar(r+.009,y,l),polar(r+.009,y,t),polar(top+.009,y+h,t),polar(top+.009,y+h,l),color)
+    }
+  }
+  finish() {
+    const g = new T.BufferGeometry()
+    g.setAttribute('position', new T.Float32BufferAttribute(this.positions, 3))
+    g.setAttribute('normal', new T.Float32BufferAttribute(this.normals, 3))
+    g.setAttribute('color', new T.Uint8BufferAttribute(this.colors, 3, true))
+    g.setIndex(this.indices)
+    return g
+  }
+}
+
+function dimensions(s: StageSpec, catalog: Catalog) {
+  const fuel = catalog.tanks[s.tank].capacity
+  const radius = Math.max(1.15, .95 + Math.cbrt(fuel/52000), Math.sqrt(s.engines)*.78)
+  const length = 1.6 + Math.min(s.tanks, 4) * Math.min(4.9, 1.8 + fuel/5600) + Math.max(0, s.tanks-4)*1.35
+  return {radius, length}
+}
+function stage(p: Parts, y: number, s: StageSpec, catalog: Catalog, lower: boolean, nextRadius: number, legs: boolean) {
+  const {radius: r, length} = dimensions(s, catalog)
+  const nozzles = s.engines, bell = Math.min(.85, .69*r/Math.sqrt(nozzles))
+  for (let j=0; j<nozzles; j++) {
+    const [x,,z] = polar(nozzles > 1 ? r*.64 : 0,y,tau*j/nozzles + .8)
+    p.hull(y,.94,bell,dark,bell*.43,x,z,24)
+    p.hull(y+.07,.065,bell*1.01,seam,bell,x,z,24)
+    p.hull(y+.6,.12,bell*.68,copper,bell*.68,x,z,20)
+    p.hull(y+.89,.2,bell*.5,steel,bell*.5,x,z,20)
+    p.hull(y-.005,.004,bell*.89,0x060d19,bell*.89,x,z,24)
+  }
+  y += 1
+  p.hull(y,.38,r*.78,black,r); y += .38
+  p.hull(y,length,r,ivory)
+  p.hull(y,.18,r+.03,steel)
+  p.hull(y+.22,.56,r+.018,black)
+  p.hull(y+.79,.13,r+.045,orange)
+  for (let j=1; j<s.tanks; j++) {
+    const line = y + length*j/s.tanks
+    p.hull(line,.045,r+.022,seam)
+    p.hull(line+.082,.04,r+.02,paint)
+  }
+  for (let j=0; j<8; j++) {
+    const a = tau*j/8
+    p.patch(y+length-.99, .97, r, a, .395, black)
+    p.patch(y+.19,.59,r+.021,a,.16,paint)
+  }
+  for (let j=0; j<4; j++) {
+    const a = .32+j*tau/4
+    // Raised umbilical raceway and its clamps.
+    const angle = a-.77
+    p.box(...polar(r,y+length/2,angle),.135,length-.15,.15,seam,angle)
+    p.box(...polar(r+.07,y+length/2,angle),.095,length-.22,.06,ivory,angle)
+    for (let k=0; k<5; k++) p.box(...polar(r+.086,y+.38+k*(length-.76)/4,angle),.155,.042,.05,steel,angle)
+    if (lower && !legs) {
+      // Swept stabilizers with a painted leading edge.
+      const angle = a+.73
+      const root = polar(r*.95,y+2.88,angle), tip = polar(r*1.88,y-.12,angle)
+      for (const side of [-1,1]) {
+        const d = polar(.065*side,0,angle+Math.PI/2)
+        const quad: [Vec,Vec,Vec,Vec] = [add(polar(r*.96,y-.58,angle),d),add(polar(r*1.88,y-.64,angle),d),add(tip,d),add(root,d)]
+        if (side === 1) quad.reverse()
+        p.quad(...quad,black)
+      }
+      p.pipe(tip,root,.078,orange)
+      p.pipe(polar(r*1.88,y-.64,angle),tip,.078,steel)
+    }
+    if (legs) {
+      const foot = polar(r*1.93,0,a+.54)
+      p.pipe(polar(r,y+1.7,a+.54),foot,.1,paint)
+      p.pipe(polar(r,y+.41,a+.54),foot,.067,steel)
+      p.hull(0,.13,.36,black,.22,foot[0],foot[2],10)
+    }
+    const top = y+length-1.04
+    // Flight-test livery, stencil serial and a chevron.
+    p.patch(top-.5,.46,r,a,.52,orange)
+    p.patch(top-.39,.071,r+.013,a,.34,ivory)
+    p.patch(top-.29,.052,r+.013,a,.34,ivory)
+    if (length > 5) {
+      const font = ['11101','10101','10101','10101','11101']
+      for (const [row, line] of font.entries()) for (let k=0;k<line.length;k++) {
+        if (line[k] === '1') p.patch(top-1.04-row*.159,.164,r,a+.094*(k-2),.097,black)
+      }
+    }
+  }
+  p.hull(y+length-.045,.19,r+.032,black)
+  p.hull(y+length+.145,.13,r+.02,orange)
+  p.hull(y+length+.27,.53,r,paint,nextRadius)
+  return y+length+.8
+}
+
+function canopy(p: Parts, y: number) {
+  const radius = 5.6
+  for (let i=0; i<24; i++) {
+    const a = i*tau/24, b = (i+1)*tau/24
+    p.pipe(polar(.54,y-1,a),polar(radius,y+9,a),.015,dark,4)
+    for (let j=0; j<7; j++) {
+      const knot = (t: number, k: number) => polar(radius*Math.cos(k*.204),y+9+3.5*Math.sin(k*.204),t)
+      const stripe=i%4<2 || j===0
+      const a0=knot(a,j), b0=knot(b,j), a1=knot(a,j+1), b1=knot(b,j+1)
+      p.quad(a0,b0,b1,a1,stripe ? orange : ivory)
+      p.quad(b0,a0,a1,b1,stripe ? copper : paint)
+    }
+  }
+}
+export function vehicle(f: Flight, catalog: Catalog) {
+  const p = new Parts(), capsule = 1.25
+  let y = 0
+  for (const [i, s] of f.stages.entries()) {
+    const next = f.stages[i+1]
+    y = stage(p, y, s, catalog, f.stages.length > 1 && i===0, next ? dimensions(next,catalog).radius : capsule, i===0 && f.design.legs && f.stages.length===1)
+  }
+  if (f.design.shield) {
+    p.hull(y,.26,.95,0x4b312b,1.32); y += .26
+  }
+  if (f.design.payload && f.stages.length) {
+    const h = .65+Math.cbrt(f.design.payload)/11
+    p.hull(y,h,capsule,seam)
+    for (let j=0; j<12; j++) p.patch(y+.06,h-.12,capsule,tau*j/12,.46,gold)
+    y += h
+  }
+  p.hull(y,.26,1.29,black); y += .26
+  p.hull(y,.18,1.27,orange); y += .18
+  p.hull(y,.49,1.25,paint); y += .49
+  p.hull(y,2.04,1.25,ivory,.54)
+  for (let k=0; k<5; k++) {
+    const a = .29+k*tau/5
+    p.patch(y+.66,.71,1.03,a,.87,black,.784)
+    p.patch(y+.75,.52,1.016,a,.72,0x366289,.835)
+    p.patch(y+1.14,.1,.892,a,.68,0x89c9e9,.858)
+  }
+  y += 2.04
+  p.hull(y,.12,.55,black); y += .12
+  p.hull(y,.59,.54,orange,.24); y += .59
+  p.hull(y,.13,.24,paint,.14); y += .13
+  if (f.chute === 'open') canopy(p,y)
+  return {geometry:p.finish(),height:y}
+}
+
+export function launchSite(h: number) {
+  const p = new Parts(), r = Math.max(6.4,h*.33)
+  p.hull(-1.92,1.62,r*1.28,dark,r,0,0,16)
+  p.hull(-.49,.11,r*1.039,orange,r*1.039,0,0,16)
+  p.hull(-.33,.26,r*1.03,steel,r*1.03,0,0,16)
+  p.hull(-.07,.08,r,seam,r,0,0,16)
+  p.hull(.015,.01,r*.81,ivory); p.hull(.025,.01,r*.79,steel)
+  p.hull(.04,.01,2.4,black)
+  for (let j=0; j<16; j++) {
+    const a = tau*(j+.5)/16
+    p.box(...polar(r*.992,-.91,a),r*.125,1.78,.21,dark,a)
+    p.box(...polar(r*1.007,-.18,a),r*.118,.28,.22,orange,a)
+    if (j%2) {
+      for (const k of [-.11,.11]) p.box(...polar(r*.92,.36,a+k),.045,.74,.045,gold)
+      p.pipe(polar(r*.92,.73,a-.11),polar(r*.92,.73,a+.11),.036,gold)
+    }
+    if (j%4===0) {
+      p.box(...polar(1.95,.51,a),.68,1.02,.87,dark,a)
+      p.box(...polar(1.78,1.06,a),.74,.18,1.08,orange,a)
+      p.pipe(polar(2.03,.76,a),polar(2.76,0,a),.105,seam)
+    }
+  }
+  const x = -h*.426, z = -h*.21, width = Math.max(2.2,h*.136), half = width/2, height = h*.796
+  const corner = (j: number, y: number): Vec => [x + (j%4<2?-half:half),y,z + (j%4===0 || j%4===3?-half:half)]
+  p.box(x,-1,z,width*1.72,2,width*1.7,steel)
+  p.box(x, height/2,z,width*.38,height,width*.82,dark)
+  const levels = Math.max(5,Math.round(height/width))
+  for (let j=0; j<4; j++) {
+    p.pipe(corner(j,0),corner(j,height+.23),.136,paint,8)
+    p.pipe(corner(j,0),corner(j,height*.18),.17,copper,8)
+    for (let n=0; n<levels; n++) {
+      const lo = n*height/levels, hi = (n+1)*height/levels
+      p.pipe(corner(j,lo),corner(j+1,hi),.086,steel)
+      p.pipe(corner(j,hi),corner(j+1,lo),.075,seam)
+      p.pipe(corner(j,hi),corner(j+1,hi),.09,paint)
+      if (j===0) {
+        p.box(x,hi-.16,z,width*1.17,.27,width*1.17,n%3===0 ? copper : steel)
+        p.box(x,hi+.016,z,width*1.17,.072,width*1.17,paint)
+        for (let k=0;k<6;k++) p.box(x-half-.14+k*(width+.28)/5,hi+.32,z+half+.18,.042,.65,.042,gold)
+        p.box(x,hi+.64,z+half+.18,width+.32,.04,.045,gold)
+      }
+    }
+  }
+  // Elevator and service pipes along the outside of the gantry.
+  p.box(x-half-.17,height*.48,z,.52,height,.94,steel)
+  for (let j=0;j<3;j++) p.pipe([x-half-.5,0,z+(j-1)*.42],[x-half-.5,height,z+(j-1)*.42],.102,j===1?orange:paint,8)
+  p.box(x,height+.65,z,width,1.19,width,paint)
+  p.box(x,height+.84,z+half,width*.88,.4,.06,black)
+  p.box(x,height+1.27,z,width+.24,.18,width+.24,copper)
+  p.pipe([x,height+1,z],[x,h*1.08,z],.067,paint)
+  p.pipe([x,h*.95,z],[x,h*1.012,z],.086,orange)
+  p.hull(h*1.08,.24,.127,0xff3a1a,.127,x,z,8)
+  for (const n of [Math.ceil(levels*.36),levels]) {
+    const y = height*n/levels, dest: Vec = [-1.22,y,-.8]
+    for (const s of [-1,1]) {
+      const base: Vec = [x+half,y,z+s*.57], end: Vec = [dest[0],y,dest[2]+s*.57]
+      p.pipe(base,end,.117,steel)
+      p.pipe(add(base,up),add(end,up),.077,copper)
+      const at = (k:number) => add(base,scale(sub(end,base),k/8))
+      for (let k=0;k<8;k++) p.pipe(add(at(k),scale(up,k%2)),add(at(k+1),scale(up,1-k%2)),.059,seam)
+      p.pipe([x+half,y-width,z+s*.57],at(5),.114,steel)
+    }
+    p.box(...dest,.66,1.16,1.25,orange)
+  }
+  // Lightning masts, storage tanks, access galleries and the vehicle assembly hall.
+  for (const [mx,mz] of [[-41,-29],[38,-38],[53,25],[-42,16]]) {
+    p.hull(-2,17,.42,steel,.14,mx,mz,8)
+    p.hull(15,3,.14,paint,.095,mx,mz,8)
+    p.hull(18,.24,.14,orange,.14,mx,mz,8)
+    for (const s of [-1,1]) p.pipe([mx+s*6,-2,mz],[mx,14,mz],.038,steel,4)
+    p.box(mx,12.31,mz,2,.19,.43,dark)
+    for (let k=-1; k<=1;k++) p.box(mx+k*.6,12.7,mz,.54,.43,.14,ivory)
+  }
+  for (const [tx,tz] of [[-27,-27],[-35,-23],[27,-46],[37,-49]]) {
+    p.hull(-2,5,3,paint,3,tx,tz,18); p.hull(3,1.24,3,ivory,1,tx,tz,18)
+    p.hull(1,.45,3.015,copper,3.015,tx,tz,18)
+    p.hull(-1.81,.7,3.24,steel,3.24,tx,tz,18)
+    p.pipe([tx,-1.26,tz],[tx*.2,-1.26,tz*.2],.21,steel)
+  }
+  p.box(-94,7,-63,27,18,22,seam)
+  for (let k=0;k<9;k++) p.box(-106+k*3,7,-52,.44,18,.52,paint)
+  p.box(-94,7,-51.74,12,17,.34,steel)
+  p.box(-94,15,-51.47,26,1,.57,copper)
+  return p.finish()
+}
+
+export function orbitalStation() {
+  const p = new Parts()
+  p.hull(-4,8,1.46,paint)
+  for (let j=-2;j<=2;j++) p.hull(j*1.87,.35,1.55,dark)
+  p.box(0,0,0,23,.43,.43,seam)
+  for (const s of [-1,1]) {
+    p.box(s*2.68,0,0,2.04,2.1,2.1,gold)
+    for (let i=0;i<3;i++) for (const side of [-1,1]) {
+      const x = s*(5.32+2.54*i)
+      p.box(x,side*3.65,0,2.18,6.55,.13,0x273e77)
+      for (let j=0;j<6;j++) p.box(x,side*(.5+j*1.26),0,2.23,.063,.19,paint)
+    }
+  }
+  return p.finish()
+}
