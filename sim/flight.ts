@@ -1,9 +1,11 @@
-import { density, groundVelocity, heatFlux, soundSpeed, spin, terrainHeight, weather, windAt } from './environment.ts'
+import { airDensity, groundVelocity, heatFlux, soundSpeed, spin, terrainHeight, weather, windFor } from './environment.ts'
 import { add, clamp, cross, DEG, dot, G0, norm, scale, sub, unit } from './math.ts'
-import { bodies, elements, propagate } from './orbit.ts'
+import { bodies, coastLimit, elements, propagate } from './orbit.ts'
+import { exposure, ION_EXHAUST, ION_NEWTONS_PER_WATT, perturbations } from './precision.ts'
 import { count } from './program.ts'
 import { coolingTime, createRig, engineFactor, finishRig, properties, steer, thrustAxis } from './rig.ts'
-import type { Body, Catalog, Design, Flight, Stage, Telemetry, Vec } from './types.ts'
+import { compose, fromBody, toBody, type Rotation } from './rotation.ts'
+import type { Body, Catalog, Design, Flight, Stage, State, Telemetry, Vec } from './types.ts'
 
 // Vacuum thrust (N), dry mass (kg), specific impulse (s). Pressure changes
 // exhaust velocity, not the propellant flow through a running engine.
@@ -91,7 +93,8 @@ export function stage(f: Flight): void {
     f.rig.efficiency = 1
   }
   const next = f.stages[0]
-  if (!next) f.controls.throttle = 0
+  if (!next || f.plant) f.controls.throttle = 0
+  if (f.precision) f.precision.ionWatts = 0
   event(f, `Separated ${engines[s.engine].name} · ${next ? engines[next.engine].name + ' ready' : 'capsule free'}`)
 }
 
@@ -194,13 +197,18 @@ function resistance(f: Flight, r: Vec, axis: Vec, air: Vec, speed: number, q: nu
 }
 
 function properG(f: Flight, b: Body, kg: number, thrust: number, air: Vec, speed: number, q: number, mach: number): number {
+  const field = f.precision?.mode === 'perturbed' ? perturbations(f.body,f.r,f.t,kg) : null
   if (f.status !== 'flying') {
     const w = spin(b)
-    const gravity = b.mu / (f.env ? norm(f.r) : b.radius) ** 3
-    return Math.hypot((gravity - w*w) * f.r[0], (gravity - w*w) * f.r[1], gravity * f.r[2]) / G0
+    const gravity = b.mu / (f.env || field ? norm(f.r) : b.radius) ** 3
+    const x = (gravity - w*w) * f.r[0], y = (gravity - w*w) * f.r[1], z = gravity * f.r[2]
+    if (field) return norm(sub([x,y,z],add(field.tide,field.j2))) / G0
+    return Math.hypot(x,y,z) / G0
   }
   const axis = f.rig ? thrustAxis(f.rig, { axis: f.axis, q: f.rig.q }) : f.axis
-  const force = scale(axis, thrust * f.controls.throttle)
+  let force = scale(axis, thrust * f.controls.throttle)
+  if (f.precision?.ionWatts) force = add(force,scale(f.axis, f.precision.ionWatts*ION_NEWTONS_PER_WATT))
+  if (field) force = add(force,scale(field.photon,kg))
   return norm(sub(force, resistance(f, f.r, f.axis, air, speed, q, mach, 1, f.rig && q ? count(f, 'wing') : 0))) / (kg * G0)
 }
 
@@ -210,13 +218,14 @@ export function telemetry(f: Flight): Telemetry {
   const vertical = dot(f.v, up)
   const surface = sub(f.v, groundVelocity(b, f.r))
   const surfaceSpeed = norm(surface)
-  const rho = density(b, altitude)
-  const air = f.env && rho ? sub(surface, windAt(b, f.r, r, f.t, f.env.seed)) : surface
+  const rho = airDensity(f,b,f.r,r,f.t)
+  const air = (f.env || f.precision?.mode === 'perturbed') && rho ? sub(surface, windFor(f,b,f.r,r,f.t)) : surface
   const speed = air === surface ? surfaceSpeed : norm(air)
-  const q = .5 * rho * speed ** 2, mach = f.env && rho ? speed / soundSpeed(b, altitude) : 0
+  const q = .5 * rho * speed ** 2, mach = f.env && rho ? speed / soundSpeed(b, Math.min(altitude,b.atmosphere-1)) : 0
   const kg = mass(f), active = f.stages[0]
   const fuel = active?.fuel > DRY ? active.fuel : 0
   const thrust = fuel ? flow(active) * engineFactor(f) * exhaust(active, rho) : 0
+  const available = thrust + (f.precision?.ionWatts ?? 0)*ION_NEWTONS_PER_WATT
   let remaining = kg, deltaV = 0, stageDeltaV = 0
   for (let i = 0; i < f.stages.length; i++) {
     const s = f.stages[i]
@@ -233,7 +242,7 @@ export function telemetry(f: Flight): Telemetry {
     altitude, vertical, speed: norm(f.v), horizontal: norm(sub(f.v, scale(up, vertical))), surfaceSpeed,
     pitch, heading: (heading + 360) % 360, lat: Math.asin(clamp(up[2], -1, 1)) / DEG,
     lon: (longitude / DEG + 540) % 360 - 180,
-    mass: kg, fuel, deltaV, stageDeltaV, thrust, twr: thrust * r * r / (kg * b.mu),
+    mass: kg, fuel, deltaV, stageDeltaV, thrust: available, twr: available * r * r / (kg * b.mu),
     q, density: rho, g: properG(f, b, kg, thrust, air, speed, q, mach), orbit: elements(f, b),
   }
 }
@@ -241,6 +250,7 @@ export function telemetry(f: Flight): Telemetry {
 function destroy(f: Flight, reason: string): void {
   f.status = 'destroyed'
   f.controls.throttle = 0
+  if (f.precision) f.precision.ionWatts = 0
   event(f, reason)
 }
 
@@ -261,18 +271,19 @@ function pressureDamage(f: Flight, q: number, braces = 0): void {
 
 function clearance(f: Flight, b: Body, r: Vec, t: number): number {
   const radius = norm(r), altitude = radius - b.radius
-  if (!f.env || altitude >= 5000) return altitude
+  if ((!f.env && f.precision?.mode !== 'perturbed') || altitude >= 5000) return altitude
   return altitude - terrainHeight(b, r, f.t + t, radius)
 }
 
 function contact(f: Flight, b: Body): void {
-  const site = f.env ? weather(f) : null
+  const site = f.env || f.precision?.mode === 'perturbed' ? weather(f) : null
   f.r = scale(unit(f.r), b.radius + (site?.elevation ?? 0))
   const ground = groundVelocity(b, f.r)
   const speed = norm(sub(f.v, ground))
   const limit = site?.safeSpeed ?? (f.design.legs ? 8 : 6)
   f.v = ground
   f.controls.throttle = 0
+  if (f.precision) f.precision.ionWatts = 0
   if (f.chute === 'open') f.chute = 'cut'
   if (speed > limit) {
     destroy(f, `Impact on ${b.name} at ${speed.toFixed(2)} m/s (limit ${Number(limit.toFixed(2))} m/s)`)
@@ -312,19 +323,119 @@ function impactTime(dt: number, height: (t: number) => number): number {
   return high
 }
 
+// The pad or landing legs provide reaction torque. A parked spacecraft is
+// fixed in the rotating ground frame, not a free gyroscope attempting to
+// track local vertical with its reaction wheels through every day/night cycle.
+function supported(f: Flight, dt: number): Rotation {
+  const rate = spin(bodies[f.body]), half = rate * dt / 2
+  const q = compose([0,0,Math.sin(half),Math.cos(half)], f.rig!.q)
+  return { q, axis: fromBody(q,[0,0,1]), omega: toBody(q,[0,0,rate]),
+    alpha: [0,0,0], saturated: false, tracking: true }
+}
+
 function unpowered(f: Flight, dt: number, command: Vec): void {
   if (f.rig) {
     const shape = properties(f)
     f.heat *= Math.exp(-dt / coolingTime(shape))
-    finishRig(f, shape, steer(f, shape, dt, command), dt)
+    const grounded = f.plant && (f.status === 'pad' || f.status === 'landed')
+    finishRig(f, shape, grounded ? supported(f,dt) : steer(f, shape, dt, command), dt)
   } else {
     f.axis = slew(f.axis, command, dt)
     f.heat *= Math.exp(-dt / COOL_TIME)
   }
 }
 
+// Encke integration: propagate an exact two-body reference; RK4 advances
+// only the deviations from that arc. The four accelerations are relative
+// to the reference, so a vanishing disturbance leaves no integration drift.
+function disturbedArc(f: Flight, b: Body, dt: number, kg: number, axis: Vec, wings: number, ionForce: number) {
+  const mid = propagate(f,b.mu,dt/2), end = propagate(f,b.mu,dt)
+  function sample(reference: State, time: number, r: Vec, v: Vec) {
+    const radius = norm(r), t = f.t + time
+    let load = scale(axis,ionForce/kg)
+    const field = f.precision!.mode === 'perturbed' ? perturbations(b.id,r,t,kg) : null
+    if (field) load = add(load,field.photon)
+    const rho = airDensity(f,b,r,radius,t)
+    let q = 0, speed = 0, mach = 0
+    if (rho) {
+      const air = sub(sub(v,groundVelocity(b,r)),windFor(f,b,r,radius,t))
+      speed = norm(air)
+      q = .5*rho*speed*speed
+      mach = speed/soundSpeed(b,Math.min(radius-b.radius,b.atmosphere-1))
+      load = sub(load,resistance(f,r,axis,air,speed,q,mach,kg,wings))
+    }
+    let a = field ? add(load,add(field.j2,field.tide)) : load
+    if (r !== reference.r) {
+      const correction = sub(scale(reference.r,b.mu/norm(reference.r)**3),scale(r,b.mu/radius**3))
+      a = add(a,correction)
+    }
+    return { a, load, rho, q, speed, mach }
+  }
+  const k1 = sample(f,0,f.r,f.v).a
+  const k2 = sample(mid,dt/2,mid.r,add(mid.v,scale(k1,dt/2))).a
+  const middle = sample(mid,dt/2,add(mid.r,scale(k1,dt*dt/4)),add(mid.v,scale(k2,dt/2)))
+  const k3 = middle.a
+  const k4 = sample(end,dt,add(end.r,scale(k2,dt*dt/2)),add(end.v,scale(k3,dt))).a
+  const r = add(end.r,scale(add(k1,add(k2,k3)),dt*dt/6))
+  const v = add(end.v,scale(add(add(k1,k4),scale(add(k2,k3),2)),dt/6))
+  return { r, v, middle }
+}
+
+function disturbedDrift(f: Flight, seconds: number, target?: Vec) {
+  const p = f.precision!, b = bodies[f.body]
+  let remaining = seconds
+  while (remaining > 0 && f.status === 'flying') {
+    if (norm(f.r) < b.radius+b.atmosphere) {
+      // A direct caller may supply an interval spanning atmospheric entry.
+      const h = Math.min(.1,remaining)
+      step(f,h,target)
+      remaining -= h
+      continue
+    }
+    if (!(f.stages[0]?.fuel > DRY)) p.ionWatts = 0
+    const thrust = p.ionWatts*ION_NEWTONS_PER_WATT, rate = thrust/ION_EXHAUST
+    const burnout = rate ? f.stages[0].fuel/rate : Infinity
+    const shape = f.rig ? properties(f) : undefined, kg = shape?.kg ?? mass(f)
+    const command = target ?? aim(f,b)
+    let dt = Math.min(remaining, coastLimit(f,5100), burnout)
+    // Don't integrate a whole slew's worth of thrust along a single heading.
+    if (thrust && (dot(f.axis,command) < .999*norm(command) || (f.rig && norm(f.rig.omega) > .02))) dt = Math.min(dt,.25)
+    const arc = (time: number) => {
+      const axis = shape ? steer(f,shape,time/2,command).axis : slew(f.axis,command,time/2)
+      return disturbedArc(f,b,time,kg-rate*time/2,axis,shape?.wings ?? 0,thrust)
+    }
+    let next = arc(dt)
+    const hit = clearance(f,b,next.r,dt) <= 0
+    if (hit) {
+      dt = impactTime(dt,t => clearance(f,b,arc(t).r,t))
+      next = arc(dt)
+    }
+    const { q, rho, speed, load, mach } = next.middle, proper = norm(load)
+    f.r = next.r
+    f.v = next.v
+    f.t += dt
+    p.ionEnergy += p.ionWatts*dt/3600
+    const used = dt === burnout ? f.stages[0].fuel : rate*dt
+    consume(f,used,-ION_EXHAUST*Math.log1p(-used/kg))
+    f.maxAltitude = Math.max(f.maxAltitude,norm(f.r)-b.radius)
+    f.peakQ = Math.max(f.peakQ,q)
+    f.peakG = Math.max(f.peakG,proper/G0)
+    if (f.env) {
+      f.env.maxMach = Math.max(f.env.maxMach,mach)
+      f.env.maxLoad = Math.max(f.env.maxLoad,f.peakG)
+    }
+    const flux = thermal(f,dt,rho,speed,shape ? coolingTime(shape) : COOL_TIME)
+    if (shape) finishRig(f,shape,steer(f,shape,dt,command),dt,proper,0,q,flux)
+    else f.axis = slew(f.axis,command,dt)
+    exposure(f,dt)
+    if (hit && f.status === 'flying') contact(f,b)
+    remaining -= dt
+  }
+}
+
 export function drift(f: Flight, seconds: number, target?: Vec): void {
   if (seconds <= 0) return
+  if (f.precision?.mode === 'perturbed' || f.precision?.ionWatts) return disturbedDrift(f,seconds,target)
   const b = bodies[f.body], orbit = elements(f, b)
   const peri = orbit.toPeriapsis
   let dt = orbit.periapsis <= 0 && peri !== null && peri > 0 ? Math.min(peri, seconds) : seconds
@@ -341,6 +452,7 @@ export function drift(f: Flight, seconds: number, target?: Vec): void {
   f.v = next.v
   f.t += dt
   unpowered(f, dt, target ?? aim(f, b))
+  if (f.precision) exposure(f,dt)
   f.maxAltitude = Math.max(f.maxAltitude, norm(f.r) - b.radius)
   if (hit && f.status !== 'destroyed') contact(f, b)
 }
@@ -352,6 +464,8 @@ function consume(f: Flight, used: number, dv: number): void {
   f.expended += dv
   if (s.fuel <= DRY) {
     s.fuel = 0
+    if (f.plant) f.controls.throttle = 0
+    if (f.precision) f.precision.ionWatts = 0
     event(f, `${engines[s.engine].name} propellant exhausted`)
   }
 }
@@ -362,6 +476,7 @@ function surface(f: Flight, b: Body, dt: number): void {
   f.r = [x * cos - y * sin, x * sin + y * cos, z]
   f.v = groundVelocity(b, f.r)
   f.t += dt
+  if (f.precision) exposure(f,dt)
 }
 
 // Parent bounds these steps to 0.1 s. Midpoint force sampling for gravity,
@@ -370,7 +485,11 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
   if (seconds <= 0) return
   const b = bodies[f.body], s = f.stages[0]
   if (s && s.fuel <= DRY) s.fuel = 0
-  const rate = s?.fuel ? flow(s) * engineFactor(f) * f.controls.throttle : 0
+  const p = f.precision
+  if (p && (!s?.fuel || f.status !== 'flying')) p.ionWatts = 0
+  const ionForce = (p?.ionWatts ?? 0)*ION_NEWTONS_PER_WATT
+  const chemical = s?.fuel ? flow(s) * engineFactor(f) * f.controls.throttle : 0
+  const rate = chemical + ionForce/ION_EXHAUST
   if (!rate && f.status !== 'flying') {
     surface(f, b, seconds)
     unpowered(f, seconds, target ?? aim(f, b))
@@ -378,7 +497,8 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
   }
   const shape = f.rig ? properties(f) : undefined
   const kg = shape?.kg ?? mass(f), env = f.env
-  const r = norm(f.r), rho = density(b, r - b.radius)
+  const r = norm(f.r), rho = airDensity(f,b,f.r,r,f.t)
+  const field = p?.mode === 'perturbed' ? perturbations(b.id,f.r,f.t,kg) : null
   const burnout = rate ? s.fuel / rate : Infinity
   let dt = Math.min(seconds, burnout)
   // Bound the canopy's fastest drag time constant at the reefing transition,
@@ -388,24 +508,25 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
   }
   const used = dt === burnout ? s.fuel : rate * dt
   const command = target ?? aim(f, b)
-  const thrust = rate ? rate * exhaust(s, rho) : 0
+  const thrust = chemical ? chemical * exhaust(s, rho) : 0
   let air = sub(f.v, groundVelocity(b, f.r))
-  if (env && rho) air = sub(air, windAt(b, f.r, r, f.t, env.seed))
+  if ((env || field) && rho) air = sub(air, windFor(f,b,f.r,r,f.t))
   const speed = norm(air), q = 0.5 * rho * speed * speed
-  const mach = env && rho ? speed / soundSpeed(b, r - b.radius) : 0
+  const mach = env && rho ? speed / soundSpeed(b, Math.min(r - b.radius,b.atmosphere-1)) : 0
   const half = shape && steer(f, shape, dt/2, command, thrust,
     q ? resistance(f, f.r, f.axis, air, speed, q, mach, 1, shape.wings) : undefined, q)
   const axis = half?.axis ?? slew(f.axis, command, dt / 2)
   const direction = half ? thrustAxis(f.rig!, half) : axis
   if (f.status !== 'flying') {
     const radial = thrust * dot(f.r, direction) / (r * kg)
-    const support = b.mu / (r*r) - dot(f.v, f.v) / r
+    let support = b.mu / (r*r) - dot(f.v, f.v) / r
+    if (field) support -= dot(f.r,add(field.j2,add(field.tide,field.photon)))/r
     if (radial <= support) {
       surface(f, b, dt)
       const point = target ?? aim(f, b)
       if (shape) {
         f.heat *= Math.exp(-dt / coolingTime(shape))
-        finishRig(f, shape, steer(f, shape, dt, point, thrust), dt, support, thrust)
+        finishRig(f, shape, f.plant ? supported(f,dt) : steer(f, shape, dt, point, thrust), dt, support, thrust)
       } else unpowered(f, dt, point)
       f.peakG = Math.max(f.peakG, support / G0)
       if (env) env.maxLoad = Math.max(env.maxLoad, f.peakG)
@@ -428,18 +549,25 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
     f.chute = 'open'
     event(f, 'Parachutes deployed')
   }
-  const a0 = sub(sub(scale(direction, thrust / kg), scale(f.r, b.mu / r ** 3)), resistance(f, f.r, axis, air, speed, q, mach, kg, shape?.wings))
+  let a0 = sub(sub(scale(direction, thrust / kg), scale(f.r, b.mu / r ** 3)), resistance(f, f.r, axis, air, speed, q, mach, kg, shape?.wings))
+  if (field) a0 = add(a0,add(field.j2,add(field.tide,field.photon)))
+  if (ionForce) a0 = add(a0,scale(axis,ionForce/kg))
   const midR = add(f.r, scale(f.v, dt / 2)), midV = add(f.v, scale(a0, dt / 2))
-  const radius = norm(midR), midRho = density(b, radius - b.radius)
+  const radius = norm(midR), midRho = airDensity(f,b,midR,radius,f.t + dt/2)
   let midAir = sub(midV, groundVelocity(b, midR))
-  if (env && midRho) midAir = sub(midAir, windAt(b, midR, radius, f.t + dt / 2, env.seed))
+  if ((env || field) && midRho) midAir = sub(midAir, windFor(f,b,midR,radius,f.t+dt/2))
   const midSpeed = norm(midAir), midQ = 0.5 * midRho * midSpeed * midSpeed
-  const midMach = env && midRho ? midSpeed / soundSpeed(b, radius - b.radius) : 0
-  const ve = rate ? exhaust(s, midRho) : 0
+  const midMach = env && midRho ? midSpeed / soundSpeed(b, Math.min(radius - b.radius,b.atmosphere-1)) : 0
+  const chemicalVe = chemical ? exhaust(s, midRho) : 0
+  const ve = ionForce ? (chemical*chemicalVe + ionForce)/rate : chemicalVe
   const dv = -ve * Math.log1p(-used / kg)
   const drag = resistance(f, midR, axis, midAir, midSpeed, midQ, midMach, kg - used / 2, shape?.wings)
-  const load = sub(scale(direction, dv / dt), drag)
-  const acceleration = sub(load, scale(midR, b.mu / radius ** 3))
+  const vector = ionForce ? scale(add(scale(direction,chemical*chemicalVe),scale(axis,ionForce)),1/(rate*ve)) : direction
+  let load = sub(scale(vector, dv / dt), drag)
+  const midField = field ? perturbations(b.id,midR,f.t+dt/2,kg-used/2) : null
+  if (midField) load = add(load,midField.photon)
+  let acceleration = sub(load, scale(midR, b.mu / radius ** 3))
+  if (midField) acceleration = add(acceleration,add(midField.j2,midField.tide))
   const position = (t: number) => add(add(f.r, scale(f.v, t)), scale(acceleration, t * t / 2))
   const end = position(dt), hit = clearance(f, b, end, dt) <= 0
   if (hit) dt = impactTime(dt, t => clearance(f, b, position(t), t))
@@ -452,10 +580,14 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
   f.peakQ = Math.max(f.peakQ, q, midQ)
   f.maxAltitude = Math.max(f.maxAltitude, r - b.radius, norm(f.r) - b.radius)
   const burned = hit ? Math.min(used, rate * dt) : used
+  if (p) {
+    p.ionEnergy += p.ionWatts*dt/3600
+    exposure(f,dt)
+  }
   consume(f, burned, hit ? -ve * Math.log1p(-burned / kg) : dv)
   const flux = thermal(f, dt, midRho, midSpeed, shape ? coolingTime(shape) : COOL_TIME)
   if (shape) {
-    const force = rate * ve
+    const force = chemical * chemicalVe
     const pose = steer(f, shape, dt, command, force, midQ ? scale(drag, kg - used/2) : undefined, midQ, half!.q)
     finishRig(f, shape, pose, dt, proper, force, midQ, flux)
   }

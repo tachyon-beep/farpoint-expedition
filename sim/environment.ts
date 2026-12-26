@@ -1,6 +1,7 @@
 import type { FrontierAction, Weather } from './frontier.ts'
-import { clamp, DEG, dot, norm, sub } from './math.ts'
-import { bodies } from './orbit.ts'
+import { clamp, DEG, dot, norm, scale, sub } from './math.ts'
+import { bodies, ephemeris, railSystem } from './orbit.ts'
+import { mass } from './flight.ts'
 import type { Body, Flight, Vec } from './types.ts'
 
 const TAU = 2 * Math.PI
@@ -119,19 +120,81 @@ export function windAt(b: Body, r: Vec, radius: number, t: number, seed: number)
   return [-y*east - x*z*north, x*east - y*z*north, (x*x + y*y)*north]
 }
 
+// Solar longitude in the equatorial frame, zero on +X. On a moon the
+// seasonal clock follows its planet, not the short local sidereal month.
+export function season(b: Body, t: number, mode: 'perturbed' | 'patched' = 'perturbed'): number {
+  if (!b.parent) return 0
+  const planet = bodies[b.parent].parent ? b.parent : b.id
+  const r = mode === 'perturbed' ? railSystem(t)[planet].r : ephemeris(planet,t).r
+  return (Math.atan2(r[1], r[0]) / DEG + 360) % 360
+}
+
+// Same phase field for wind, atmospheric density and suspended dust. The
+// travelling front fades at the poles where local longitude is ill-defined.
+function front(f: Flight, b: Body, r: Vec, radius: number, t: number) {
+  const phase = TAU * (Math.imul(f.precision!.seed, 2246822519) >>> 0) / 2**32
+  const z = r[2]/radius, lon = longitude(b, r, t) * DEG
+  const seasonal = z*Math.sin(season(b, t)*DEG)
+  return .4*seasonal + .6*Math.sin(phase + t/3100 + 2*lon + 3*z) * (1-z*z)
+}
+
+export function suspendedDust(f: Flight, b: Body, r: Vec, radius: number, t: number): number {
+  if (f.precision?.mode !== 'perturbed' || !b.atmosphere || radius >= b.radius + b.atmosphere) return 0
+  const loading = b.id === 'vesper' ? 1.2 : b.id === 'brume' ? .7 : .14
+  return loading * (.08 + Math.max(0, 1.7*front(f,b,r,radius,t))**3) * Math.exp(-Math.max(0, radius-b.radius)/(.45*b.scaleHeight))
+}
+
+// Blend off the stock hard vacuum boundary over the final two scale heights.
+// A second, much hotter population survives beyond it at nanogram/litre
+// densities. Its co-rotation still removes orbital energy over many passes.
+export function airDensity(f: Flight, b: Body, r: Vec, radius: number, t: number): number {
+  const h = radius - b.radius
+  if (f.precision?.mode !== 'perturbed' || !b.atmosphere) return density(b,h)
+  const x = (h-b.atmosphere)/b.scaleHeight
+  if (x > 24) return 0
+  const variation = front(f,b,r,radius,t)
+  const fraction = clamp(-x/2, 0, 1)
+  const blend = fraction*fraction*(3-2*fraction)
+  const thin = 2e-9 * b.rho * Math.exp(-x/1.5 + .85*variation)
+  return thin*(1-blend) + density(b,h)*blend*(1+.21*variation)
+}
+
+export function windFor(f: Flight, b: Body, r: Vec, radius: number, t: number): Vec {
+  const wind = windAt(b,r,radius,t,f.env?.seed ?? f.precision?.seed ?? 0)
+  if (f.precision?.mode !== 'perturbed' || radius >= b.radius + b.atmosphere) return wind
+  return scale(wind, 1 + .65*front(f,b,r,radius,t) + suspendedDust(f,b,r,radius,t))
+}
+
+export function groundRating(f: Flight, b: Body, slope?: number) {
+  const radius = norm(f.r), z = f.r[2]/radius, lon = longitude(b,f.r,f.t)*DEG
+  slope ??= slopeAt(b,Math.asin(clamp(z,-1,1))/DEG,lon/DEG)
+  const phase = TAU * (Math.imul(f.precision?.seed ?? 0, 3266489917) >>> 0) / 2**32
+  const soil = .5 + .5*Math.sin(phase + 13*z + 9*Math.cos(lon)*(1-z*z))
+  const icy = b.id === 'rime' || b.id === 'calyx' || (b.id === 'haven' && Math.abs(z) > .95)
+  // Pa allowable pad pressure; friction is progressively spent resisting
+  // downslope gravity. Pads provide 1.2 m², or 3 m² on extended landing legs.
+  const bearing = b.id === 'sol' || b.id === 'brume' ? 0 : 25_000 + 275_000*soil**2
+  const grip = (icy ? .38 : .95) * (.6 + .4*soil) / (1 + suspendedDust(f,b,f.r,radius,f.t))
+  const load = mass(f)*b.mu/b.radius**2 / (f.env?.gear ? 3 : 1.2)
+  const traction = clamp(grip - Math.tan(slope*DEG), 0, 1)*Math.min(1, bearing/load)
+  return { bearing, traction }
+}
+
 export function weather(f: Flight): Weather {
   const b = bodies[f.body], r = norm(f.r), altitude = r - b.radius
   const lat = Math.asin(clamp(f.r[2] / r, -1, 1)) / DEG, lon = longitude(b, f.r, f.t)
   const height = elevation(b.id, lat, lon), slope = slopeAt(b, lat, lon)
   const limit = f.env?.gear ? 8 : 6
-  const wind = windAt(b, f.r, r, f.t, f.env?.seed ?? 0)
+  const wind = windFor(f,b,f.r,r,f.t)
   const air = sub(sub(f.v, groundVelocity(b, f.r)), wind)
-  const sound = soundSpeed(b, altitude), airspeed = sound ? norm(air) : 0
+  const rho = airDensity(f,b,f.r,r,f.t)
+  const sound = soundSpeed(b, rho ? Math.min(altitude, b.atmosphere-1) : altitude), airspeed = sound ? norm(air) : 0
+  const support = f.precision?.mode === 'perturbed' ? Math.sqrt(groundRating(f,b,slope).traction) : 1
   return {
     elevation: height, radar: Math.max(0, altitude - height), slope, biome: regionAt(b.id, lat, height),
     wind, airspeed, mach: sound ? airspeed / sound : 0, soundSpeed: sound,
     angleOfAttack: airspeed ? Math.acos(clamp(dot(f.axis, air) / airspeed, -1, 1)) / DEG : 0,
-    heatFlux: heatFlux(density(b, altitude), airspeed), safeSpeed: Math.max(2, limit - .2 * Math.max(0, slope - 5)),
+    heatFlux: heatFlux(rho, airspeed), safeSpeed: support * Math.max(2, limit - .2 * Math.max(0, slope - 5)),
   }
 }
 

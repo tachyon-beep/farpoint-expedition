@@ -4,6 +4,8 @@ import type { FrontierAction, Operations, PowerView } from './frontier.ts'
 import { add, clamp, DEG, dot, norm, scale, sub } from './math.ts'
 import type { Run } from './missions.ts'
 import { bodies, elements, ephemeris, propagate } from './orbit.ts'
+import { advancePlant, computerOnline, plantDraw, radioLink } from './plant.ts'
+import { dustDepth, patchedSky, precisionSky } from './precision.ts'
 import { count as modules } from './program.ts'
 import type { Flight, Vec } from './types.ts'
 
@@ -22,28 +24,41 @@ export function initialPower(): Operations {
 
 // Positive behind the limb: the projection away from Sol exceeds the distance to
 // the local tangent point. A moon can be sunward locally but inside its parent's shadow.
-function sky(body: string, r: Vec, t: number) {
-  const b = bodies[body]
-  if (!b.parent) return { distance: norm(r), shadow: -1 }
-  const parent = bodies[b.parent], local = add(ephemeris(body, t).r, r)
-  const solar = parent.parent ? add(ephemeris(parent.id, t).r, local) : local
-  const distance = norm(solar)
-  const limb = (v: Vec, radius: number) => dot(v, solar) / distance - Math.sqrt(Math.max(0, dot(v, v) - radius ** 2))
-  let shadow = limb(r, b.radius)
-  if (parent.parent) shadow = Math.max(shadow, limb(local, parent.radius))
-  return { distance, shadow }
+function sky(body: string, r: Vec, t: number, precision?: Flight['precision']) {
+  return precision?.mode === 'perturbed' ? precisionSky(body,r,t) : patchedSky(body,r,t)
 }
 
-export function sunlight(body: string, r: Vec, t: number): boolean {
-  return sky(body, r, t).shadow <= 0
+export function sunlight(body: string, r: Vec, t: number, precision?: Flight['precision']): boolean {
+  return sky(body, r, t, precision).shadow <= 0
 }
 
 function generation(p: Operations, distance: number) {
   return (p.arrays === 'tracking' ? 1800 : 240) * (bodies.haven.distance / distance) ** 2
 }
 
-function load(f: Flight, p: Operations) {
-  return (p.economy ? 36 : 180) + (f.controls.throttle && f.stages[0]?.fuel ? 120 : 0)
+export interface PanelPower { distance:number; shadow:number; sun:number; side:number; watts:number }
+
+// Arrays articulate about the long axis. End-on they collect less; without
+// attitude control they fall back to fixed panel projection. "sun" is flux
+// in Haven solar constants, independent of array deployment.
+export function panelPower(f: Flight, p: Operations, r = f.r, t = f.t): PanelPower {
+  const { solar, distance, shadow } = sky(f.body,r,t,f.precision)
+  if (shadow > 0) return { distance, shadow, sun:0, side:0, watts:0 }
+  const transmission = f.precision ? Math.exp(-dustDepth(f)) : 1
+  const sun = transmission * (bodies.haven.distance / distance)**2
+  const axial = dot(solar,f.axis)/distance
+  const side = Math.sqrt(Math.max(0,1-axial*axial))
+  let factor = 1
+  if (f.plant) {
+    const tracking = p.arrays === 'tracking' && f.plant.bus.wheels && f.plant.powered && !f.rig?.saturated
+    factor = tracking ? .72 + .28*side : .3 + .7*side
+  }
+  return { distance, shadow, sun, side, watts:generation(p,distance)*transmission*factor }
+}
+
+function load(f: Flight, p: Operations, ion = f.precision?.ionWatts ?? 0) {
+  if (f.plant) return plantDraw(f,p,ion)
+  return (p.economy ? 36 : 180) + (f.controls.throttle && f.stages[0]?.fuel ? 120 : 0) + ion
 }
 
 function store(p: Operations, wh: number) {
@@ -56,6 +71,7 @@ function report(f: Flight, p: Operations, before: number, offline: boolean) {
   const trips = p.brownouts - before
   if (trips) {
     f.controls.throttle = 0
+    if (f.precision) f.precision.ionWatts = 0
     event(f, `Power loss · ${trips} brownout${trips === 1 ? '' : 's'} · throttle cut`)
   }
   if ((offline || trips) && !p.outage) event(f, 'Power restored')
@@ -120,6 +136,52 @@ function integrate(f: Flight, p: Operations, draw: number, offset: number, durat
   }
 }
 
+// Coupled steps cannot reuse a periodic charge pattern: each discharge may
+// change the next load, battery capacity, or pointing authority. Resolve limb
+// crossings in chronological order, using the accepted flight interval.
+function systemsPower(f: Flight, p: Operations, dt: number) {
+  if (dt <= 0) return
+  const ion = f.precision ? f.precision.ionEnergy*3600/dt : 0
+  if (f.precision) f.precision.ionEnergy = 0
+  function settle(panel: PanelPower, seconds: number) {
+    if (seconds <= 0) return
+    const draw = load(f,p,ion), previous = p.charge
+    if (panel.shadow > 0) p.eclipseSeconds += seconds
+    store(p,(panel.watts-draw)*seconds/3600)
+    if (f.plant) {
+      const delivered = Math.min(draw,panel.watts + previous*3600/seconds)
+      advancePlant(f,p,seconds,Math.max(0,previous-p.charge),Math.max(0,delivered-.64*ion),panel.sun,panel.side)
+    }
+  }
+  if (dt <= 1) {
+    settle(panelPower(f,p,sub(f.r,scale(f.v,dt/2)),f.t-dt/2),dt)
+    return
+  }
+  const b = bodies[f.body], flying = f.status === 'flying'
+  function sample(offset: number) {
+    if (!offset) return panelPower(f,p)
+    if (flying) return panelPower(f,p,propagate(f,b.mu,offset).r,f.t+offset)
+    const a = TAU * offset / b.rotation, c = Math.cos(a), s = Math.sin(a)
+    return panelPower(f,p,[f.r[0]*c-f.r[1]*s,f.r[0]*s+f.r[1]*c,f.r[2]],f.t+offset)
+  }
+  let left = sample(-dt), remaining = dt
+  while (remaining > 0) {
+    const step = Math.min(remaining,flying ? 15 : 60), right = sample(step-remaining)
+    if ((left.shadow > 0) !== (right.shadow > 0)) {
+      const first = step * left.shadow/(left.shadow-right.shadow)
+      settle(left,first)
+      settle(right,step-first)
+    } else {
+      left.watts = (left.watts+right.watts)/2
+      left.sun = (left.sun+right.sun)/2
+      left.side = (left.side+right.side)/2
+      settle(left,step)
+    }
+    left = right
+    remaining -= step
+  }
+}
+
 export function tickPower(run: Run, dt: number): void {
   advancePower(run.flight, run.frontier!.power, dt)
 }
@@ -130,7 +192,13 @@ export function advancePower(f: Flight, p: Operations, dt: number): void {
     p.arrays = 'broken'
     event(f, 'Solar arrays torn away · dynamic pressure exceeded 4 kPa')
   }
-  const before = p.brownouts, offline = p.outage, draw = load(f, p)
+  const before = p.brownouts, offline = p.outage
+  if (f.plant || f.precision) {
+    systemsPower(f,p,dt)
+    report(f,p,before,offline)
+    return
+  }
+  const draw = load(f,p)
   if (dt <= 1) {
     // Powered flight and atmospheric steps are short, not Keplerian.
     const { distance, shadow } = sky(f.body, sub(f.r, scale(f.v, dt / 2)), f.t - dt / 2)
@@ -155,7 +223,7 @@ export function advancePower(f: Flight, p: Operations, dt: number): void {
   report(f, p, before, offline)
 }
 
-interface Radio { body: string; r: Vec }
+interface Radio { body: string; r: Vec; precision?: Flight['precision'] }
 
 // Closest point on the finite radio segment, not the infinite line. A tangent
 // ray is usable; tolerate sub-centimetre roundoff in interplanetary frames.
@@ -165,10 +233,10 @@ function clear(r: Vec, ray: Vec, length2: number, radius: number) {
   return x*x + y*y + z*z >= (radius - .01) ** 2
 }
 
-function position({ body, r }: Radio, t: number): Vec {
+function position({ body, r }: Radio, t: number, precision?: Flight['precision']): Vec {
   let b = bodies[body]
   while (b.parent) {
-    r = add(r, ephemeris(b.id, t).r)
+    r = add(r, ephemeris(b.id, t, precision).r)
     b = bodies[b.parent]
   }
   return r
@@ -180,11 +248,12 @@ function range(a: Radio, b: Radio | null, t: number) {
     const ray = sub(b.r, a.r), d2 = dot(ray, ray)
     return clear(a.r, ray, d2, bodies[a.body].radius) ? Math.sqrt(d2) : Infinity
   }
-  const source = position(a, t), target = b ? position(b, t) : ephemeris('haven', t).r
+  const precision = a.precision ?? b?.precision
+  const source = position(a,t,precision), target = b ? position(b,t,precision) : ephemeris('haven',t,precision).r
   const ray = sub(target, source), d2 = dot(ray, ray)
   for (const body of system) {
     if (!b && body.id === 'haven') continue // remote links terminate at the visible home disk
-    const r = body.parent ? sub(source, position({ body: body.id, r: [0, 0, 0] }, t)) : source
+    const r = body.parent ? sub(source, position({ body: body.id, r: [0, 0, 0] }, t, precision)) : source
     if (!clear(r, ray, d2, body.radius)) return Infinity
   }
   return Math.sqrt(d2) - (b ? 0 : bodies.haven.radius)
@@ -196,7 +265,7 @@ const antennas = groundStations.map(({ name, lat, lon }) => {
   return { name, r }
 })
 
-function home(a: Radio, t: number) {
+export function home(a: Radio, t: number) {
   if (a.body !== 'haven') return { label: 'Haven', distance: range(a, null, t) }
   const { radius, rotation } = bodies.haven
   const angle = TAU * (t % rotation) / rotation, c = Math.cos(angle), s = Math.sin(angle)
@@ -210,8 +279,9 @@ function home(a: Radio, t: number) {
   return { label, distance }
 }
 
-function contact(run: Run) {
-  const f = run.flight, t = f.t, direct = home(f, t)
+// The terminal's own radio budget is separate from geometric availability.
+export function contact(run: Run, f = run.flight) {
+  const t = f.t, direct = home(f, t)
   if (Number.isFinite(direct.distance)) return { link: direct.label, latency: direct.distance / lightSpeed }
   // Only search the relay graph during a direct blackout. Dijkstra's weights are
   // physical path lengths, including the last leg to a rotating ground antenna.
@@ -219,10 +289,15 @@ function contact(run: Run) {
   for (const p of run.frontier!.fleet.probes) {
     if (p.kind === 'relay' && p.status === 'orbiting') nodes.push({ id: p.id, probe: p, distance: range(f, p, t), path: p.id, done: false })
   }
-  if (run.universe) for (const { ship, flight: receiver, power } of run.universe.others) {
-    if (!power.outage && receiver.status === 'flying' && modules(receiver, 'relay')) {
-      nodes.push({ id: ship.id, probe: receiver, distance: range(f, receiver, t), path: ship.id, done: false })
+  function relay(id: string, receiver: Flight, power: Operations) {
+    if (receiver !== f && !power.outage && receiver.status === 'flying' && modules(receiver, 'relay') &&
+        (!receiver.plant || radioLink({flight:receiver,power}).downlink)) {
+      nodes.push({ id, probe: receiver, distance: range(f, receiver, t), path: id, done: false })
     }
+  }
+  if (run.universe) {
+    relay(run.universe.active.id,run.flight,run.frontier!.power)
+    for (const s of run.universe.others) relay(s.ship.id,s.flight,s.power)
   }
   let best = Infinity, link: string | null = null
   for (;;) {
@@ -243,8 +318,7 @@ function contact(run: Run) {
 
 export function powerView(run: Run): PowerView {
   const f = run.flight, p = run.frontier!.power, { lat, lon } = telemetry(f)
-  const { distance, shadow } = sky(f.body, f.r, f.t)
-  const watts = shadow > 0 ? 0 : generation(p, distance), draw = load(f, p)
+  const { distance, shadow, watts } = panelPower(f,p), draw = load(f,p)
   return { ...p, sunlight: shadow <= 0, solarDistance: distance, generation: watts, draw,
     endurance: draw > watts ? 3600 * p.charge / (draw - watts) : null,
     biome: biome(f.body, lat, lon), science: 10 * p.downlinked.length,
@@ -263,6 +337,7 @@ export function powerAction(run: Run, a: FrontierAction): void {
     return
   }
   if (p.outage) throw new Error('Power loss; recharge before operating science equipment')
+  if (f.plant && (!computerOnline({flight:f,power:p}) || !f.plant.bus.payload)) throw new Error('Science payload offline')
   const before = p.brownouts
   if (a.op === 'scan') {
     const probe = a.probe && run.frontier!.fleet.probes.find(craft => craft.id === a.probe)
@@ -287,6 +362,7 @@ export function powerAction(run: Run, a: FrontierAction): void {
     if (p.charge < 4 * count) throw new Error(`Downlink requires ${4 * count} Wh`)
     const { link } = contact(run)
     if (!link) throw new Error('No radio contact; wait for line of sight or deploy a relay')
+    if (f.plant && !radioLink({flight:f,power:p}).downlink) throw new Error('No radio contact; check antenna')
     store(p, -4 * count)
     for (let i = p.downlinked.length; i < p.records.length; i++) p.downlinked.push(p.records[i])
     event(f, `Downlinked ${count} via ${link} · +${10 * count} science`)

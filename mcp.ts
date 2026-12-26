@@ -5,6 +5,9 @@ import { CallToolRequestSchema, ListToolsRequestSchema, ListResourcesRequestSche
   ErrorCode, McpError, type Tool } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { Ledger } from './ledger.ts'
+import { ControlStore } from './ops/store.ts'
+import { manual, operationTools } from './ops/protocol.ts'
+import { Rejection } from './ops/model.ts'
 import { designSchema, flySchema, forkSchema, idSchema, newSchema, revisionSchema } from './sim/commands.ts'
 import { catalog, linkAvailable, view, type Run } from './sim/missions.ts'
 import { intercept } from './sim/intercept.ts'
@@ -45,6 +48,8 @@ const radioManual = `Dark star: restricted pilots receive delayed, imperfect rad
 Use signed burn (finite, vacuum, predicted midpoint prograde/radial/normal m/s, delay optional) or control, advance, at, cut, power, scan, downlink, stage, rcs and attitude. advance(seconds,until?) is a wait with timeout; apoapsis, periapsis, link, sunlight and other events stop the onboard clock within the batch. A scan must be made in-band, THEN sent via downlink with contact. Do not repeat the same survey in a biome and regime. Deadline 60000 s. Check mission and evaluation after commands.`
 
 const trialId = process.env.FARPOINT_TRIAL
+const assignment = process.env.FARPOINT_OPERATION
+if (assignment !== undefined && trialId !== undefined) throw new Error('Select one assignment type only')
 const db = new Ledger()
 const blind = !!trialId && !!db.trial(trialId) && !!db.get(trialId).radio
 function packet(r: Run) {
@@ -57,7 +62,8 @@ if (trialId !== undefined && !db.trial(trialId)) throw new Error('FARPOINT_TRIAL
 const trialRules = trialId ? `Assigned flight: ${trialId}. Begin with observe. No automated guidance, transfer solver, new flights or forks. See evaluate for the team's remaining fly attempts and previews. Each preview uses one of each.` : ''
 const server = new Server({ name: 'farpoint', version: '1.0.0' }, {
   capabilities: { tools: {}, resources: {} },
-  instructions: `${trialRules} Read farpoint://handbook or mission_catalog for operations. Use SI, fly explicit time and verify goals with evaluate. Flights are persistent across processes.`,
+  instructions: assignment ? `Your operation id is ${assignment}. Begin with mission_status. Read farpoint://handbook. Use only your assigned tools.` :
+    `${trialRules} Read farpoint://handbook or mission_catalog for operations. Use SI, fly explicit time and verify goals with evaluate. Flights are persistent across processes.${trialId?'':' For Mission Operations, use operation_catalog and start_operation.'}`,
 })
 
 function observation(v: View, full = false) {
@@ -181,6 +187,9 @@ register('evaluate', 'Score actual completed goals, vehicle survival, time, delt
 if (trialId) {
   const allowed = ['mission_catalog', 'observe', 'flight_log', 'handoff', 'fly', 'evaluate']
   for (const name of registry.keys()) if (!allowed.includes(name)) registry.delete(name)
+} else {
+  if (assignment !== undefined) registry.clear()
+  operationTools(register,new ControlStore(db),actor,assignment,process.env.FARPOINT_ROLE)
 }
 
 server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: [
@@ -188,7 +197,8 @@ server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: [
 ] }))
 server.setRequestHandler(ReadResourceRequestSchema, ({ params }) => {
   if (params.uri !== 'farpoint://handbook') throw new McpError(ErrorCode.InvalidParams, 'Unknown resource')
-  return { contents: [{ uri: params.uri, mimeType: 'text/plain', text: (blind ? [trialRules,handbook,radioManual] : [trialRules,handbook,operations,programManual,radioManual]).join('\n') }] }
+  return { contents: [{ uri: params.uri, mimeType: 'text/plain', text: assignment ? manual :
+    (blind ? [trialRules,handbook,radioManual] : [trialRules,handbook,operations,programManual,radioManual]).join('\n') }] }
 })
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: Array.from(registry.values(), entry => entry.tool) }))
 server.setRequestHandler(CallToolRequestSchema, ({ params }, extra) => {
@@ -198,7 +208,7 @@ server.setRequestHandler(CallToolRequestSchema, ({ params }, extra) => {
   const args = params.arguments ?? {}
   const begin = performance.now()
   let text: string, error: string | undefined
-  let id = trialId ?? (typeof args.id === 'string' ? args.id : undefined)
+  let id = assignment ?? trialId ?? (typeof args.id === 'string' ? args.id : undefined)
   try {
     if (trialId && params.name !== 'mission_catalog' && args.id !== trialId) throw new Error(trialRules)
     const result = entry.invoke(args)
@@ -206,7 +216,7 @@ server.setRequestHandler(CallToolRequestSchema, ({ params }, extra) => {
     text = JSON.stringify(result, (_, value) => typeof value === 'number' ? Number(value.toPrecision(12)) : value)
   } catch (err) {
     error = (err as Error).message
-    text = JSON.stringify({ error })
+    text = JSON.stringify({ error,code:err instanceof Rejection ? err.code : assignment ? 'INVALID_REQUEST' : undefined })
   }
   const tool = params.name === 'fly' && args.preview === true ? 'preview' : params.name
   db.record(actor, tool, { ...args, id, revision: typeof args.revision === 'number' ? args.revision : undefined }, performance.now() - begin, Buffer.byteLength(text), error)

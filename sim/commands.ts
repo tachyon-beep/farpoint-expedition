@@ -21,7 +21,8 @@ const crew = z.string().trim().min(1).max(32)
 const signed = (v:number) => z.number().min(-v).max(v)
 const vec = (v:number) => z.tuple([signed(v),signed(v),signed(v)])
 const build = z.strictObject({
-  modules:z.array(z.strictObject({ kind:z.enum(Object.keys(equipment) as ModuleKind[]), at:vec(50) })).max(32).optional(),
+  modules:z.array(z.strictObject({ kind:z.enum(Object.keys(equipment) as ModuleKind[]), at:vec(50),
+    coupler:z.enum(['universal','probe','drogue']).optional() }).refine(m=>!m.coupler || m.kind==='port','Only ports have couplers')).max(32).optional(),
   mounts:z.array(z.strictObject({ stage:z.int().min(0).max(7), kind:z.enum(['engine','tank']), index:z.int().min(0).max(11), at:vec(50) })).max(96).optional(),
   crew:z.array(crew).max(130).optional(), supplies:z.number().min(0).max(48500).optional(), spares:z.int().min(0).max(20).optional(),
 })
@@ -35,7 +36,7 @@ export const designSchema = z.strictObject({
 const heading = z.number().min(0).max(360)
 const payloads = z.array(designSchema).max(4).optional()
 const component = z.number().min(-30_000).max(30_000)
-const action = z.discriminatedUnion('op', [
+export const action = z.discriminatedUnion('op', [
   z.strictObject({ op:z.literal('launch'), design:designSchema, payloads }),
   z.strictObject({ op:z.enum(['switch','release']), id:part }),
   z.strictObject({ op:z.literal('move'), id:part, resource:z.enum(['samples','crew','fuel','supplies','ore','spares','charge']),
@@ -92,7 +93,7 @@ function guard(run: Run, a: Extract<Action, {op: 'guard'}>) {
     case 'charge': reading = run.frontier?.power.charge; break
     case 'heat': reading = f.heat; break
     case 'link': reading = Number(run.frontier ? !!powerView(run).link : linkAvailable(f)); break
-    case 'sunlight': reading = Number(sunlight(f.body, f.r, f.t)); break
+    case 'sunlight': reading = Number(sunlight(f.body, f.r, f.t, f.precision)); break
     case 'periapsis': case 'apoapsis': reading = t.orbit[a.metric]; break
     default: reading = t[a.metric]
   }

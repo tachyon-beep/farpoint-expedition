@@ -11,12 +11,12 @@ export { toBody }
 interface Part {
   id: string; kind: 'tank' | 'engine' | ModuleKind; stage?: number
   at: Vec; radius: number; height: number; mass: number // dry kg; only Stage stores propellant
-  temperature: number; load: number; failed: boolean
+  temperature: number; load: number; failed: boolean; fatigue?: number
 }
 export interface Rig {
   q: Quaternion; omega: Vec; tracking: boolean; saturated: boolean
   sas: boolean; torque: Vec; gimbal: [number, number]; efficiency: number
-  cargo: number; attached: number; moduleMass: number; parts: Part[]
+  cargo: number; attached: number; moduleMass: number; parts: Part[]; vibration?: number
 }
 
 const ambient = 288 // K, heat sink temperature
@@ -76,7 +76,7 @@ export function createRig(f: Flight): Rig {
 
 export function engineFactor(f: Flight, index = 0): number {
   const s = f.stages[index], rig = f.rig
-  if (!s) return 0
+  if (!s || (!index && f.plant && !f.plant.feedOpen)) return 0
   if (!rig) return 1
   const stage = f.design.stages.length - f.stages.length + index
   let live = 0
@@ -94,9 +94,9 @@ export interface Shape extends Tensor {
 
 // Mass and area moments in the craft frame. Draw evenly from tanks in a
 // stage. The command module, stores and docked mass share the hub at z = 0.
-export function properties(f: Flight): Shape {
+export function properties(f: Flight, solo = false): Shape {
   const rig = f.rig!, active = f.design.stages.length - f.stages.length
-  const kg = mass(f)
+  const kg = mass(f) - (solo ? rig.attached : 0)
   let hub = kg, area = 1.5, live = 0, wings = 0, braces = 0, radiators = 0, wheels = 0
   const center: Vec = [0,0,0], pressure: Vec = [0,0,0], thrust: Vec = [0,0,0]
   const inertia: Vec = [0,0,0], products: Vec = [0,0,0]
@@ -123,6 +123,18 @@ export function properties(f: Flight): Shape {
     else if (p.kind === 'radiator') radiators++
     else if (p.kind === 'wheel') wheels++
   }
+  // Compound tensors arrive about this hub; shift the entire assembly once.
+  if (!solo && rig.attached && f.berth?.compound) {
+    const c = f.berth.compound
+    hub -= rig.attached
+    for (let i = 0; i < 3; i++) {
+      center[i] += rig.attached * c.center[i]
+      inertia[i] += c.inertia[i]
+      products[i] += c.products[i]
+    }
+  }
+  const plant = f.plant
+  if (plant && (!plant.radiatorOpen || !plant.bus.coolant || plant.faults.coolant || !plant.powered)) radiators = 0
   // Shift from the hub to the current centre (parallel-axis theorem).
   for (let i = 0; i < 3; i++) {
     center[i] /= kg
@@ -163,7 +175,7 @@ export function steer(f: Flight, p: Shape, dt: number, command: Vec, thrust = 0,
   }
   const wheelMoment = 2400 + p.wheels*5400
   const trim = .09*thrust*Math.abs(arm[2]) + pressure*(.5 + p.wings)
-  return rotateCraft(rig, p, f.axis, command, dt, torque, wheelMoment, trim)
+  return rotateCraft(rig, p, f.axis, command, dt, torque, wheelMoment, trim, f.plant)
 }
 
 export const coolingTime = (p: Shape) => COOL_TIME / (1 + .85*p.radiators)
@@ -180,10 +192,19 @@ export function finishRig(f: Flight, p: Shape, pose: Rotation, dt: number, accel
   rig.omega = pose.omega
   rig.saturated = pose.saturated
   rig.tracking = pose.tracking
+  // Only commit the full step, never the midpoint steering prediction.
+  if (pose.momentum) f.plant!.momentum = pose.momentum
   const support = 1 + .6*p.braces
   const cooling = coolingTime(p)
   const fraction = -Math.expm1(-dt/cooling)
   const engineLoad = thrust ? thrust / (p.live * engines[f.stages[0].engine].thrust) : 0
+  // Broadband forcing from chamber oscillation and aerodynamic buffet.
+  // Decay with a structural ring-down time rather than clearing it at cutoff.
+  if (f.plant) {
+    const excitation = (engineLoad * .45 + pressure/80000) / support
+    const prior = rig.vibration ?? 0
+    rig.vibration = excitation + (prior-excitation)*Math.exp(-dt/.8)
+  }
   for (const part of rig.parts) {
     const engine = part.kind === 'engine', tank = part.kind === 'tank'
     const power = engine && !part.failed && part.stage === p.active ? engineLoad : 0
@@ -199,16 +220,24 @@ export function finishRig(f: Flight, p: Shape, pose: Rotation, dt: number, accel
     const aero = pressure * exposure / (part.kind === 'radiator' ? 95_000 : 165_000)
     part.load = Math.hypot(joint, bending, aero) / support
     const hot = part.temperature >= (engine ? 1250 : tank ? 620 : part.kind === 'radiator' ? 800 : 570)
-    if (!hot && part.load < 1) continue
+    // Cumulative damage per equivalent full-load second. Mean load and
+    // vibration both matter; resting on the ground is not a stress cycle.
+    if (rig.vibration && part.load > .1) {
+      const amplitude = (part.load-.1)*Math.min(1, rig.vibration * exposure)
+      part.fatigue = Math.min(1,(part.fatigue ?? 0) + dt*amplitude**4/60)
+    }
+    const fatigue = part.fatigue === 1
+    if (!hot && !fatigue && part.load < 1) continue
     part.failed = true
-    event(f, `${part.id} failed · ${hot ? `overheated at ${Math.round(part.temperature)} K` : `joint overload ${part.load.toFixed(2)}×`}`)
+    event(f, `${part.id} failed · ${hot ? `overheated at ${Math.round(part.temperature)} K` : fatigue ? 'joint fatigue' : `joint overload ${part.load.toFixed(2)}×`}`)
     if (tank) {
       f.status = 'destroyed'
       f.controls.throttle = 0
       event(f, 'Propellant tank rupture · vehicle lost')
       return
     }
-    if (engine && part.stage === p.active && !engineFactor(f)) {
+    if (engine && part.stage === p.active &&
+        !rig.parts.some(x => x.kind === 'engine' && x.stage === p.active && !x.failed)) {
       rig.efficiency = 0
       f.controls.throttle = 0
     }
@@ -225,6 +254,7 @@ export function mechanicalAction(f: Flight, a: MechanicAction): void {
     if (a.gimbal) rig.gimbal = a.gimbal
     return
   }
+  if (f.plant && !f.plant.feedOpen) throw new Error('Propellant manifold isolated')
   if (a.op === 'feed') {
     const from = f.stages[a.from], to = f.stages[a.to]
     if (!from || !to || from === to) throw new Error('Select two different remaining stages')
@@ -247,5 +277,6 @@ export function mechanicalAction(f: Flight, a: MechanicAction): void {
   stage.fuel -= used
   f.v = add(f.v, fromBody(rig.q, dv))
   f.expended += speed
+  if (f.plant && a.z >= .05) f.plant.settled = 120
   event(f, `RCS translation · ${speed.toFixed(3)} m/s`)
 }

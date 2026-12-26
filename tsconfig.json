@@ -5,5 +5,5 @@
     "erasableSyntaxOnly": true, "noEmit": true, "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["*.ts", "sim", "web", "test"]
+  "include": ["*.ts", "sim", "ops", "web", "test"]
 }

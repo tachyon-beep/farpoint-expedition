@@ -1,4 +1,5 @@
-import { add, cross, DEG, dot, norm, sub } from './math.ts'
+import { add, cross, DEG, dot, norm, scale, sub } from './math.ts'
+import type { Precision } from './precision.ts'
 import type { Body, Flight, Orbit, State, Vec } from './types.ts'
 
 const TAU = 2 * Math.PI
@@ -41,7 +42,76 @@ const system = [
 export const bodies: Record<string, Body> = Object.fromEntries(system.map(b => [b.id, b]))
 const children: Record<string, Body[]> = Object.fromEntries(system.map(b => [b.id, system.filter(c => c.parent === b.id)]))
 
-export function ephemeris(id: string, t: number): State {
+// Restricted elliptic system. The catalogue distance and phase are the
+// semimajor axis and initial mean longitude. All inclinations refer to +Z;
+// the tilted planetary planes also give a real seasonal solar declination.
+const rails = [
+  // id, eccentricity, inclination, node, argument of periapsis (degrees)
+  ['kiln', .174, 6, 48, 29], ['haven', .022, 18, 0, 0],
+  ['lune', .044, 21, 11, 52], ['iris', .119, 29, 18, 95],
+  ['vesper', .065, 12, 41, 61], ['cinder', .084, 16, 33, 82],
+  ['brume', .045, 3.2, 14, 123], ['calyx', .018, 4.1, 16, 200],
+  ['talus', .098, 9.4, 5, 46], ['rime', .212, 14, 95, 240],
+] as const
+
+function systemMu(b: Body): number {
+  return b.mu + children[b.id].reduce((sum, c) => sum + c.mu, 0)
+}
+
+const ellipses = rails.map(([id, e, inclination, node, peri]) => {
+  const b = bodies[id], a = b.distance, mu = bodies[b.parent!].mu + systemMu(b)
+  const ci = Math.cos(inclination * DEG), si = Math.sin(inclination * DEG)
+  const cn = Math.cos(node * DEG), sn = Math.sin(node * DEG)
+  const axis = (angle: number): Vec => {
+    const c = Math.cos(angle * DEG), s = Math.sin(angle * DEG)
+    return [c*cn - s*ci*sn, c*sn + s*ci*cn, s*si]
+  }
+  return { id, a, mu, e, mean: (b.phase - peri - node)*DEG, rate: Math.sqrt(mu/a**3),
+    p: axis(peri), q: scale(axis(peri+90), Math.sqrt(1-e*e)) }
+})
+
+interface Rail extends State { a: Vec }
+let epoch = NaN
+let snapshot: Record<string, Rail>
+
+// Shared by force stages, heliometry and frame changes at exactly the same
+// epoch. Parent-relative derivatives in nonrotating axes; never mutate them.
+export function railSystem(t: number): Readonly<Record<string, Rail>> {
+  if (epoch === t) return snapshot
+  const result: Record<string, Rail> = { sol: { r: [0,0,0], v: [0,0,0], a: [0,0,0] } }
+  for (const { id, a, mu, e, mean, rate, p, q } of ellipses) {
+    const m = mean + (t % (TAU/rate))*rate
+    let E = m
+    for (let i = 0; i < 6; i++) {
+      const d = (E - e*Math.sin(E) - m) / (1 - e*Math.cos(E))
+      E -= d
+      if (Math.abs(d) < 2e-15) break
+    }
+    const c = Math.cos(E), s = Math.sin(E), radius = a*(1-e*c)
+    const r = add(scale(p, a*(c-e)), scale(q, a*s))
+    const v = scale(add(scale(p, -s), scale(q, c)), rate*a*a/radius)
+    result[id] = { r, v, a: scale(r, -mu / radius**3) }
+  }
+  // The planetary ellipse describes the system barycentre. Give the planet
+  // its reflex motion or the indirect gravity of large moons would disappear.
+  for (const planet of [haven, vesper, brume]) {
+    const center = result[planet.id], mu = systemMu(planet)
+    for (const moon of children[planet.id]) {
+      const relative = result[moon.id], ratio = moon.mu / mu
+      center.r = sub(center.r, scale(relative.r, ratio))
+      center.v = sub(center.v, scale(relative.v, ratio))
+      center.a = sub(center.a, scale(relative.a, ratio))
+    }
+  }
+  epoch = t
+  return snapshot = result
+}
+
+export function ephemeris(id: string, t: number, precision?: Pick<Precision, 'mode'>): State {
+  if (precision?.mode === 'perturbed') {
+    const { r, v } = railSystem(t)[id]
+    return { r: [...r], v: [...v] }
+  }
   const b = bodies[id]
   if (!b.parent) return { r: [0, 0, 0], v: [0, 0, 0] }
   const d = b.distance, speed = Math.sqrt(bodies[b.parent].mu / d)
@@ -166,13 +236,34 @@ function crossing(o: Conic, radius: number, outward: boolean) {
   return (o.elapsed > 0 ? o.period : 0) - time - o.elapsed
 }
 
-type Trajectory = Pick<Flight, 'r' | 'v' | 'body' | 't'>
+type Trajectory = Pick<Flight, 'r' | 'v' | 'body' | 't' | 'precision'>
+
+// Bound a perturbed arc without assuming circular shells or Kepler apsides.
+// Allow at most .05 rad of local orbital motion, and approach the atmosphere,
+// terrain or an SOI from the outside using a conservative closing-speed bound.
+function encounterLimit(f: Trajectory, terrain: number): number {
+  const b = bodies[f.body], radius = norm(f.r), circular = Math.sqrt(b.mu/radius)
+  const speed = norm(f.v), gap = radius - b.radius - Math.max(terrain, b.atmosphere)
+  if (gap <= 0 || (b.parent && radius >= b.soi)) return .1
+  const closing = Math.max(0, -dot(f.r, f.v)/radius)
+  let dt = Math.min(15, .05*radius/Math.max(speed, circular),
+    2*gap/(closing + Math.sqrt(closing*closing + 4*b.mu*gap/radius**2)))
+  if (b.parent) dt = Math.min(dt, (b.soi - radius)/(speed + circular))
+  for (const child of children[b.id]) {
+    const state = railSystem(f.t)[child.id]
+    const distance = norm(sub(f.r, state.r))
+    dt = Math.min(dt, (distance-child.soi)/(norm(sub(f.v, state.v)) + circular + Math.sqrt(2*child.mu/child.soi)))
+  }
+  return Math.max(.1, dt)
+}
 
 export function coastLimit(f: Trajectory, terrainClearance = 0): number {
+  if (f.precision?.mode === 'perturbed') return encounterLimit(f, terrainClearance)
   const b = bodies[f.body], o = conic(f, b.mu)
   const floor = b.radius + Math.max(b.atmosphere, terrainClearance)
   if (o.r <= floor || (b.parent && o.r > b.soi)) return 0.1
   let limit = crossing(o, floor, false)
+  if (f.precision?.ionWatts) limit = Math.min(limit,15)
   if (b.parent) limit = Math.min(limit, crossing(o, b.soi, true))
   for (const child of children[b.id]) {
     const inner = child.distance - child.soi, outer = child.distance + child.soi
@@ -200,15 +291,15 @@ export function coastLimit(f: Trajectory, terrainClearance = 0): number {
 export function patch(f: Trajectory): boolean {
   const b = bodies[f.body], r = norm(f.r)
   if (b.parent && r > b.soi) {
-    const origin = ephemeris(b.id, f.t)
+    const origin = ephemeris(b.id, f.t, f.precision)
     f.r = add(f.r, origin.r)
     f.v = add(f.v, origin.v)
     f.body = b.parent
     return true
   }
   for (const child of children[b.id]) {
-    if (Math.abs(r - child.distance) >= child.soi) continue
-    const origin = ephemeris(child.id, f.t), relative = sub(f.r, origin.r)
+    if (f.precision?.mode !== 'perturbed' && Math.abs(r - child.distance) >= child.soi) continue
+    const origin = ephemeris(child.id, f.t, f.precision), relative = sub(f.r, origin.r)
     if (norm(relative) >= child.soi) continue
     f.r = relative
     f.v = sub(f.v, origin.v)

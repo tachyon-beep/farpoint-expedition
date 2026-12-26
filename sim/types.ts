@@ -1,6 +1,9 @@
 import type { Environment, FrontierAction, FrontierView, Site, StopEvent } from './frontier.ts'
 import type { Build, ProgramAction, ProgramView } from './program.ts'
 import type { Rig } from './rig.ts'
+import type { Plant } from './plant.ts'
+import type { Precision } from './precision.ts'
+import type { Berth } from './berth.ts'
 // All vectors are body-centred inertial, +Z north. SI units; angles in degrees.
 export type Vec = [number, number, number]
 export interface State { r: Vec; v: Vec }
@@ -23,6 +26,9 @@ export interface Stage extends StageSpec { fuel: number; capacity: number; dry: 
 export type Mode = 'pitch' | 'prograde' | 'retrograde' | 'normal' | 'antinormal' | 'radial' | 'inward' | 'surfaceRetrograde' | 'hold'
 export interface Controls { throttle: number; mode: Mode; pitch: number; heading: number }
 export interface Flight extends State {
+  plant?: Plant
+  precision?: Precision
+  berth?: Berth
   rig?: Rig
   env?: Environment
   t: number; body: string; design: Design; stages: Stage[]; controls: Controls; axis: Vec

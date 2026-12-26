@@ -49,8 +49,8 @@ export class FlightStop extends Error {}
 function reached(run: Run, { until, value }: Advance) {
   const f = run.flight, x = run.frontier
   switch (until) {
-    case 'eclipse': return !sunlight(f.body, f.r, f.t)
-    case 'sunlight': return sunlight(f.body, f.r, f.t)
+    case 'eclipse': return !sunlight(f.body, f.r, f.t, f.precision)
+    case 'sunlight': return sunlight(f.body, f.r, f.t, f.precision)
     case 'link': return !!powerView(run).link
     case 'relay': return powerView(run).link?.startsWith('relay-')
     case 'blackout': return !powerView(run).link
@@ -133,6 +133,7 @@ export class Clock {
       const flying = f.status === 'flying'
       const radial = dot(f.r, f.v)
       const coast = freeFall(f)
+      const analytic = coast && f.precision?.mode !== 'perturbed' && !f.precision?.ionWatts
       let dt = end - before
       // These contracts can pass then fail a geometric or resource threshold
       // inside a single Kepler arc. Sample until their transient goals latch.
@@ -152,7 +153,7 @@ export class Clock {
         case 'radarBelow': dt = Math.min(dt, Math.max(.1, (norm(f.r) - bodies[f.body].radius - 5100 - command.value!) / (norm(f.v) + 100))); break
       }
       let apsis = false
-      if (coast) {
+      if (analytic) {
         const limit = Math.min(dt, coastLimit(f, f.env ? 5100 : 0))
         dt = limitForEvent(f, command, limit)
         if (until === 'apoapsis' || until === 'periapsis') {
@@ -160,7 +161,8 @@ export class Clock {
           const eta = until === 'apoapsis' ? o.toApoapsis : o.toPeriapsis
           apsis = eta !== null && (eta > epsilon ? eta : (o.period ?? Infinity)) <= limit
         }
-      } else if (flying || f.controls.throttle) dt = Math.min(dt, .1)
+      } else if (coast) dt = Math.min(dt, coastLimit(f,5100), 5)
+      else if (flying || f.controls.throttle) dt = Math.min(dt, .1)
       this.tick(dt, target)
       if (flying && f.status !== 'flying') {
         if (f.status === 'landed' && command.stopOnTimeout && !reached(this.run, command)) throw new FlightStop('Surface contact before requested event')
@@ -172,9 +174,9 @@ export class Clock {
       if (!until) continue
       const after = dot(f.r, f.v)
       const hit = (until === 'soi' && f.body !== frame) || reached(this.run, command)
-        || (coast && apsis && f.body === frame)
-        || (!coast && until === 'apoapsis' && radial > 0 && after <= 0)
-        || (!coast && until === 'periapsis' && radial < 0 && after >= 0)
+        || (analytic && apsis && f.body === frame)
+        || (!analytic && until === 'apoapsis' && radial > 0 && after <= 0)
+        || (!analytic && until === 'periapsis' && radial < 0 && after >= 0)
       if (hit) {
         event(f, `Stop condition · ${until}`)
         return

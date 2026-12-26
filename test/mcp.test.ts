@@ -8,8 +8,52 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
 import { Ledger } from '../ledger.ts'
+import { ControlStore } from '../ops/store.ts'
 
 const entry = join(import.meta.dirname, '..', 'mcp.ts')
+
+test('assignment-scoped operations use real delayed telemetry and durable writes across MCP restarts',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'farpoint-operations-')),file=join(dir,'ops.db')
+  const ledger=new Ledger(file),store=new ControlStore(ledger)
+  const {id}=store.create({family:'unknown',seed:1})
+  const other=store.create({family:'silent',seed:1})
+  const open=async()=>{
+    const client=new Client({name:'private-scientist',version:'1'})
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[entry],env:{
+      FARPOINT_DB:file,FARPOINT_OPERATION:id,FARPOINT_ROLE:'solo',FARPOINT_ACTOR:'private-scientist'},stderr:'pipe'}))
+    return client
+  }
+  let client=await open()
+  t.after(async()=>{await client.close();ledger.db.close();rmSync(dir,{recursive:true,force:true})})
+  const names=(await client.listTools()).tools.map(x=>x.name)
+  assert.ok(names.includes('upload_program') && !names.includes('fly') && !names.includes('start_operation'))
+  const call=async(name:string,p:object={},denied=false)=>{
+    const result=CallToolResultSchema.parse(await client.callTool({name,arguments:{id,...p}}))
+    assert.equal(!!result.isError,denied,JSON.stringify(result.content))
+    return result.structuredContent!
+  }
+  assert.equal((await call('mission_status',{id:other.id},true)).code,'FORBIDDEN')
+  await call('operation_catalog',{section:'system'},true)
+  assert.ok(!/vesper|seed|4.6e12/i.test(JSON.stringify(await call('mission_status'))))
+  assert.deepEqual((await call('query_telemetry')).packets,[])
+  const ask={revision:0,key:'pass',ship:'v1',seconds:500}
+  const receipt=await call('request_tracking',ask)
+  await client.close()
+  client=await open()
+  assert.deepEqual(await call('request_tracking',ask),receipt)
+  await call('wait_for_event',{revision:1,key:'wait',seconds:240,until:{event:'reading',channel:'speed',min:1000}})
+  const downlink=await call('query_telemetry',{channels:['speed','periapsis','scaleHeight']})
+  const packet=(downlink.packets as {measuredAt:number;receivedAt:number;readings:Record<string,{value:number|null}>}[])[0]
+  assert.ok(packet.receivedAt>packet.measuredAt+40 && packet.readings.speed.value!>1000)
+  assert.equal(packet.readings.periapsis.value,null)
+  assert.ok(!JSON.stringify(downlink).includes('vesper'))
+  const delta=await call('query_telemetry',{channels:['contact','speed'],deltaFrom:1})
+  const change=(delta.packets as {readings:Record<string,{value:number}>}[])[0]
+  assert.ok(!('contact' in change.readings) && change.readings.speed.value>1000)
+  assert.equal((await call('query_telemetry',{deltaFrom:5000},true)).code,'STALE_BASELINE')
+  assert.equal(store.report(id).attempts,2)
+  assert.ok(store.replay(id).matched)
+})
 
 test('restricted trials isolate flights and charge failed attempts and previews across pilots', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'farpoint-trial-'))

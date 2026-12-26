@@ -1,4 +1,7 @@
 import { vehicleCost } from './contracts.ts'
+import { balanceBerths } from './assembly.ts'
+import { lifeSupport, plantMass } from './plant.ts'
+import { exposure } from './precision.ts'
 import { groundVelocity, spin } from './environment.ts'
 import { createFlight, drift, event, mass, step } from './flight.ts'
 import { add, norm, scale, sub } from './math.ts'
@@ -11,7 +14,10 @@ import type { Design, Flight, Station } from './types.ts'
 
 const day = 86400
 const maxShips = 16
-function current(r: Run): Stored {
+export function vessels(r: Run): Stored[] {
+  return [current(r), ...r.universe!.others]
+}
+export function current(r: Run): Stored {
   return { ship: r.universe!.active, flight: r.flight, power: r.frontier!.power, samples: r.samples, sent: r.sent }
 }
 function other(r: Run, id: string) {
@@ -28,7 +34,7 @@ function assign(r: Run, s: Stored) {
   r.universe!.active = s.ship
   r.universe!.target = null
 }
-function joined(u: Program, id: string) {
+export function joined(u: Program, id: string) {
   const ids = new Set([id])
   for (const root of ids) for (const [a,b] of u.links) {
     if (a === root) ids.add(b)
@@ -42,17 +48,18 @@ function freePorts(u: Program, s: Stored) {
   return open
 }
 function colocate(f: Flight, root: Flight) {
+  if (f.precision) f.precision.ionWatts = 0
   f.r = [...root.r]; f.v = [...root.v]; f.t = root.t; f.body = root.body
   f.status = root.status
   f.maxAltitude = Math.max(f.maxAltitude, norm(f.r) - bodies[f.body].radius)
 }
 function refreshCargo(s: Stored) {
-  s.flight.rig!.cargo = storesMass(s.ship, s.samples)
+  s.flight.rig!.cargo = storesMass(s.ship, s.samples) + plantMass(s.flight)
 }
 // Only the root carries the compound mass. No object identity or back pointers
 // survive a persisted revision; graph edges are stable vessel IDs.
 export function balance(run: Run) {
-  const u = run.universe!, active = current(run), all = [active, ...u.others]
+  const u = run.universe!, all = vessels(run)
   for (const s of all) {
     refreshCargo(s)
     s.flight.rig!.attached = 0
@@ -69,6 +76,7 @@ export function balance(run: Run) {
       }
     }
   }
+  if (run.flight.berth) balanceBerths(run)
 }
 
 function checkCrew(run: Run, design: Design) {
@@ -141,13 +149,19 @@ export function launch(run: Run, design: Design, payloads: Design[] = []) {
   event(run.flight, `${next.ship.id} · ${design.name} on the Haven pad`)
   carry(run, payloads)
 }
-export function switchShip(run: Run, id: string) {
-  if (run.flight.controls.throttle) throw new Error('Cut throttle before switching ships')
+// Dispatch to a different onboard computer without interrupting another
+// vehicle's flight. Manual cockpit control still requires a throttle cut.
+export function focus(run: Run, id: string) {
   const u = run.universe!, s = other(run,id), last = current(run)
   u.others[u.others.indexOf(s)] = last
   assign(run,s)
   balance(run)
-  event(run.flight, `Control transferred · ${last.ship.id} → ${id}`)
+}
+export function switchShip(run: Run, id: string) {
+  if (run.flight.controls.throttle) throw new Error('Cut throttle before switching ships')
+  const before = run.universe!.active.id
+  focus(run,id)
+  event(run.flight, `Control transferred · ${before} → ${id}`)
 }
 export function trackShip(run: Run, id: string | null) {
   if (id) other(run,id)
@@ -247,11 +261,11 @@ export function exchange(run: Run, a: Extract<ProgramAction, {op:'move'}>) {
   balance(run)
 }
 
-export function maintenance(run: Run, repair: boolean, advance: (dt: number) => void) {
+export function maintenance(run: Run, repair: boolean, advance: ((dt: number) => void) | 'prepaid') {
   const u = run.universe!, f = run.flight, s = u.active, rig = f.rig!, p = run.frontier!.power
   if (f.controls.throttle) throw new Error('Shut down propulsion before maintenance')
   if (!repair) {
-    advance(10)
+    if (advance !== 'prepaid') advance(10)
     s.examined = true
     const failed = rig.parts.filter(x => x.failed).map(x => x.id)
     event(f, `Inspection · feed ${Math.round(100*rig.efficiency)}% · arrays ${p.arrays} · failed parts: ${failed.join(', ') || 'none'}`)
@@ -261,16 +275,17 @@ export function maintenance(run: Run, repair: boolean, advance: (dt: number) => 
   if (!s.spares || !(s.crew.length || count(f,'workshop'))) throw new Error('Repairs require a spare kit and crew or a workshop')
   const part = rig.parts.find(x => x.failed)
   if (rig.efficiency === 1 && !part && p.arrays !== 'broken') throw new Error('No serviceable fault')
-  advance(180)
+  if (advance !== 'prepaid') advance(180)
   if (rig.efficiency !== 1) rig.efficiency = 1
-  else if (part) { part.failed = false; part.temperature = 295; part.load = 0 }
+  else if (part) { part.failed = false; part.temperature = 295; part.load = 0; delete part.fatigue }
   else p.arrays = 'stowed'
   s.spares--; u.repairs++; s.examined = false
   event(f, 'Repair complete · one kit consumed')
   balance(run)
 }
 
-function provisions(s: Manifest, f: Flight, dt: number) {
+function provisions(s: Manifest, f: Flight, dt: number, station?: Stored) {
+  if (station && f.plant) lifeSupport(station,dt)
   if (!s.crew.length || f.status === 'destroyed' || f.status === 'pad') return
   const used = Math.min(s.supplies, dt*s.crew.length/day)
   s.supplies -= used
@@ -281,7 +296,7 @@ function provisions(s: Manifest, f: Flight, dt: number) {
   event(f, `Life support exhausted · lost ${s.crew.join(', ')}`)
   s.lost.push(...s.crew); s.crew.length = 0
 }
-function lose(u: Program, s: Manifest, f: Flight) {
+export function lose(u: Program, s: Manifest, f: Flight) {
   if (f.status !== 'destroyed' || u.losses.includes(s.id)) return
   s.lost.push(...s.crew); s.crew.length = 0
   u.losses.push(s.id)
@@ -292,7 +307,7 @@ function lose(u: Program, s: Manifest, f: Flight) {
 // requested duration (a coast may have terminated early at surface contact).
 export function tickUniverse(run: Run, dt: number) {
   const u = run.universe!, f = run.flight
-  provisions(u.active,f,dt)
+  provisions(u.active,f,dt,f.plant ? current(run) : undefined)
   lose(u,u.active,f)
   if (!u.others.length) return
   const grouped = u.links.length > 0, covered = grouped ? new Set<string>() : null
@@ -306,8 +321,9 @@ export function tickUniverse(run: Run, dt: number) {
       covered.add(s.ship.id)
       colocate(s.flight,root)
       if (root.status !== 'destroyed') {
+        if (s.flight.precision) exposure(s.flight,elapsed)
         advancePower(s.flight,s.power,elapsed)
-        provisions(s.ship,s.flight,elapsed)
+        provisions(s.ship,s.flight,elapsed,s)
       }
       lose(u,s.ship,s.flight)
       extra += mass(s.flight)
@@ -321,13 +337,14 @@ export function tickUniverse(run: Run, dt: number) {
     while (f.t - g.t > 1e-8 && g.status !== 'destroyed') {
       if (--budget < 0) throw new Error('Background flight limit. Advance a shorter interval.')
       const b = bodies[g.body], before = g.t, remaining = f.t - g.t
-      if (g.status !== 'flying') step(g, remaining)
+      if (g.controls.throttle) step(g,Math.min(.1,remaining))
+      else if (g.status !== 'flying') step(g, remaining)
       else if (norm(g.r) - b.radius < b.atmosphere) step(g,Math.min(.1,remaining))
       else drift(g,remaining <= .1 ? remaining : Math.min(remaining,coastLimit(g,5100)))
       const elapsed = g.t - before
       if (!elapsed && g.status === 'flying') throw new Error('Background time step too short')
       advancePower(g,s.power,elapsed)
-      provisions(s.ship,g,elapsed)
+      provisions(s.ship,g,elapsed,s)
       if (g.status === 'flying' && patch(g)) event(g,`Entered ${bodies[g.body].name} gravity`)
       follow(g,s.ship.id,elapsed)
     }

@@ -2,6 +2,8 @@ import { FlightStop } from './clock.ts'
 import { biome, elevation, groundVelocity, slopeAt, spin } from './environment.ts'
 import { event, mass } from './flight.ts'
 import { DEG } from './math.ts'
+import { plantMass } from './plant.ts'
+import { surfaceFactor } from './precision.ts'
 import type { Run } from './missions.ts'
 import { bodies } from './orbit.ts'
 import { count, storesMass, type Manifest, type ModuleKind, type OreSite, type SurfaceAction } from './program.ts'
@@ -12,7 +14,9 @@ const epsilon = 1e-9 // kg, at capacity boundaries
 
 type Point = Pick<OreSite, 'lat' | 'lon'>
 type Cell = Point & { body: string }
-type Advance = (seconds: number) => void
+// Mission control can finish a single previously metered interval on the
+// shared clock. The cockpit runs the same intervals synchronously.
+type Advance = ((seconds: number) => void) | 'prepaid'
 
 function position(f: Flight): Point {
   const [x, y, z] = f.r
@@ -64,6 +68,7 @@ function working(f: Flight, kind: ModuleKind) {
 // output; physical stops retain previous work and the clock's own side effects.
 function meter(run: Run, advance: Advance, seconds: number, wh: number, started = false) {
   const f = run.flight, p = run.frontier!.power
+  if (advance === 'prepaid') return
   if (p.outage || p.charge <= wh) {
     const why = `Insufficient charge · need more than ${wh.toFixed(2)} Wh for next interval`
     if (started) throw new FlightStop(why)
@@ -93,7 +98,7 @@ function prospect(run: Run, advance: Advance) {
 }
 
 function cargo(run: Run) {
-  run.flight.rig!.cargo = storesMass(run.universe!.active, run.samples)
+  run.flight.rig!.cargo = storesMass(run.universe!.active, run.samples) + plantMass(run.flight)
 }
 
 function mine(run: Run, advance: Advance, kg: number) {
@@ -154,7 +159,9 @@ function traverse(run: Run, advance: Advance, a: Extract<SurfaceAction, { op: 'd
   // siteFix, is ground track on the reference sphere. Resolve relief every 20 m.
   const origin = position(f), c = Math.cos(origin.lat * DEG), s = Math.sin(origin.lat * DEG)
   const north = Math.cos(a.heading * DEG), east = Math.sin(a.heading * DEG)
-  const limit = a.op === 'drive' ? 30 : 40, driven = ship.driven
+  const traction = a.op === 'drive' && f.precision ? surfaceFactor(f) : 1
+  if (traction <= .05) throw new Error('Insufficient ground bearing for traction')
+  const limit = a.op === 'drive' ? 30 * traction : 40, driven = ship.driven
   let lat = origin.lat, lon = origin.lon, height = elevation(b.id, lat, lon)
   let slope = slopeAt(b, lat, lon), walkTime = 0
   for (let done = 0; done < a.meters;) {
@@ -172,10 +179,10 @@ function traverse(run: Run, advance: Advance, a: Extract<SurfaceAction, { op: 'd
     }
     const path = Math.hypot(distance, rise)
     if (a.op === 'drive') {
-      const seconds = (path + 2 * Math.abs(rise)) / 5
+      const seconds = (path + 2 * Math.abs(rise)) / (5 * traction)
       // 4% rolling resistance, no regeneration downhill, 70% drive efficiency.
       const weight = mass(f) * b.mu / ((b.radius + height) * (b.radius + h))
-      const wh = (weight * (.04 * path + Math.max(0, rise)) / .7 + 250 * seconds) / 3600
+      const wh = (weight * (.04 * path / traction + Math.max(0, rise)) / .7 + 250 * seconds) / 3600
       meter(run, advance, seconds, wh, done > 0)
       const r = b.radius + h, angle = lon * DEG + (spin(b) * f.t) % TAU
       const belt = r * Math.hypot(x, y)

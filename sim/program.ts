@@ -22,7 +22,7 @@ export const equipment = {
 } as const
 export type ModuleKind = keyof typeof equipment
 export interface Build {
-  modules?: { kind: ModuleKind; at: Vec }[]
+  modules?: { kind: ModuleKind; at: Vec; coupler?: 'universal' | 'probe' | 'drogue' }[]
   // One entry per displaced part; indices are zero-based in original firing order.
   mounts?: { stage: number; kind: 'engine' | 'tank'; index: number; at: Vec }[]
   crew?: string[]; supplies?: number; spares?: number

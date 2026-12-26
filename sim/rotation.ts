@@ -1,11 +1,13 @@
 import { SLEW_RATE, slew } from './flight.ts'
 import { add, clamp, cross, DEG, dot, norm, scale, sub, unit } from './math.ts'
+import type { Plant } from './plant.ts'
 import type { Rig } from './rig.ts'
 import type { Vec } from './types.ts'
 
 export type Quaternion = [number, number, number, number]
 export interface Rotation {
   q: Quaternion; axis: Vec; omega: Vec; tracking: boolean; saturated: boolean; alpha: Vec
+  momentum?: Vec // body-frame rotor angular momentum (N·m·s)
 }
 // Symmetric inertia tensor, products stored in yz,zx,xy order.
 export interface Tensor { inertia: Vec; products: Vec }
@@ -17,7 +19,7 @@ function normalized(x: number, y: number, z: number, w: number): Quaternion {
   return [k*x, k*y, k*z, k*w]
 }
 
-function compose([x,y,z,w]: Quaternion, [a,b,c,d]: Quaternion) {
+export function compose([x,y,z,w]: Quaternion, [a,b,c,d]: Quaternion) {
   return normalized(w*a+x*d+y*c-z*b, w*b+y*d+z*a-x*c, w*c+z*d+x*b-y*a, w*d-x*a-y*b-z*c)
 }
 
@@ -48,11 +50,11 @@ function arc(a: Vec, b: Vec): Quaternion {
 
 export const initialAttitude = (axis: Vec) => arc(nose, axis)
 
-function apply({ inertia: [a,b,c], products: [x,y,z] }: Tensor, [i,j,k]: Vec): Vec {
+export function apply({ inertia: [a,b,c], products: [x,y,z] }: Tensor, [i,j,k]: Vec): Vec {
   return [a*i+z*j+y*k, z*i+b*j+x*k, y*i+x*j+c*k]
 }
 
-function inverse({ inertia: [a,b,c], products: [x,y,z] }: Tensor): Tensor {
+export function inverse({ inertia: [a,b,c], products: [x,y,z] }: Tensor): Tensor {
   // The finite radius of the command module keeps the tensor positive definite.
   const d = 1 / (a*b*c + 2*x*y*z - a*x*x - b*y*y - c*z*z)
   return { inertia: [(b*c-x*x)*d, (a*c-y*y)*d, (a*b-z*z)*d],
@@ -61,10 +63,10 @@ function inverse({ inertia: [a,b,c], products: [x,y,z] }: Tensor): Tensor {
 
 // Free motion between angular impulses. Inertial angular momentum is constant;
 // its body coordinates counter-rotate by precisely the applied quaternion.
-function free(q: Quaternion, l: Vec, inv: Tensor, dt: number) {
-  if (!dt || !dot(l, l)) return { q, l }
+function free(q: Quaternion, l: Vec, inv: Tensor, dt: number, rotor?: Vec) {
+  if (!dt || (!rotor && !dot(l, l))) return { q, l }
   const [a,b,c] = inv.inertia
-  if (Math.abs(a-b) + norm(inv.products) < 1e-12 * a) {
+  if (!rotor && Math.abs(a-b) + norm(inv.products) < 1e-12 * a) {
     // Exact symmetric top: precession about L, plus spin about body Z. This
     // also covers pure roll and long torque-free coasts in one operation.
     const spin = turn(nose, (c-a) * l[2] * dt)
@@ -73,22 +75,27 @@ function free(q: Quaternion, l: Vec, inv: Tensor, dt: number) {
   // Resolve nutation with the implicit midpoint Euler top. The Cayley update
   // preserves both |L| and kinetic energy at convergence. Bound the iteration
   // by the trace of the positive inverse inertia, an upper bound on its norm.
-  const n = Math.ceil(dt * norm(l) * (a+b+c) / .2)
+  // A spinning rotor contributes to total L but not to the hull rate.
+  const spin = rotor && apply(inv, rotor)
+  if (rotor && !norm(sub(l, rotor))) return { q, l }
+  if (spin && !dot(l, l)) return { q: compose(q, turn(spin, -dt)), l }
+  const n = Math.ceil(dt * (norm(l) * (a+b+c) + (spin ? norm(spin) : 0)) / .2)
   if (n > 64) {
     // Unresolved asymmetric warp: average out nutation, retain the spin rate
     // projected onto L. This keeps both invariants without a time-warp loop.
-    return { q: compose(q, turn(l, dt * dot(apply(inv, l), l) / dot(l, l))), l }
+    const rate = apply(inv, rotor ? sub(l, rotor) : l)
+    return { q: compose(q, turn(l, dt * dot(rate, l) / dot(l, l))), l }
   }
   const h = dt / (2*n)
   for (let i = 0; i < n; i++) {
     let m = l
     for (let j = 0; j < 12; j++) {
-      const next = add(l, scale(cross(m, apply(inv, m)), h))
+      const next = add(l, scale(cross(m, apply(inv, rotor ? sub(m, rotor) : m)), h))
       const change = sub(next, m)
       m = next
       if (dot(change, change) <= dot(l, l)*1e-26) break
     }
-    const dq = normalized(...scale(apply(inv, m), h), 1)
+    const dq = normalized(...scale(apply(inv, rotor ? sub(m, rotor) : m), h), 1)
     q = compose(q, dq)
     l = toBody(dq, l)
   }
@@ -112,8 +119,49 @@ function track(q: Quaternion, axis: Vec, target: Vec, dt: number, alpha: Vec): R
   return { q, axis: next, omega, tracking: true, saturated: false, alpha }
 }
 
+// Unlike the legacy pointing servo, a motor can only trade momentum between
+// the hull and a bounded rotor. External trim (gimbal/fins) gets first use.
+function wheelStep(rig: Rig, tensor: Tensor, axis: Vec, target: Vec, dt: number,
+                   external: Vec, wheels: number, assist: number, plant: Plant): Rotation {
+  const h = plant.momentum, hull = apply(tensor, rig.omega)
+  const manual = norm(rig.torque), sas = rig.sas && !manual && plant.powered && !plant.reset
+  const drive = plant.powered && plant.bus.wheels && !plant.reset ? wheels : 0
+  let demand = zero, impulse = scale(external, dt)
+  if (sas) {
+    const dq = arc(axis, unit(target))
+    const vector: Vec = [dq[0],dq[1],dq[2]]
+    const angle = 2*Math.atan2(norm(vector), dq[3])
+    // Rate command is tapered over the stopping distance, with a horizon
+    // no shorter than a coast step. Never demand an instantaneous stop.
+    const direction = toBody(rig.q, unit(vector))
+    const inertia = norm(apply(tensor, direction))
+    const rate = inertia ? Math.min(SLEW_RATE * DEG, angle / Math.max(dt, .25),
+      Math.sqrt(angle * (drive + assist) / inertia)) : 0
+    demand = sub(sub(apply(tensor, scale(direction, rate)), hull), impulse)
+    if (assist && norm(demand)) {
+      const trim = scale(demand, Math.min(1, assist * dt / norm(demand)))
+      impulse = add(impulse, trim)
+      demand = sub(demand, trim)
+    }
+  } else if (manual) demand = scale(rig.torque, wheels * dt / Math.max(1, manual))
+  const effort = norm(demand)
+  const requested = effort ? sub(h, scale(demand, Math.min(1, drive * dt / effort))) : h
+  // A failed wheel cannot erase angular momentum that was already stored.
+  const limit = Math.max(norm(h), 2*wheels)
+  const clipped = norm(requested) > limit
+  const momentum = clipped ? scale(requested, limit/norm(requested)) : requested
+  const saturated = clipped || effort > drive*dt + 1e-9 || norm(momentum) >= limit - 1e-9
+  const kick = scale(impulse, .5), mid = scale(add(h, momentum), .5)
+  const inv = inverse(tensor)
+  const state = free(rig.q, add(add(hull, h), kick), inv, dt, norm(mid) ? mid : undefined)
+  const omega = apply(inv, sub(add(state.l, kick), momentum))
+  return { q: state.q, axis: fromBody(state.q, nose), omega, momentum, saturated,
+    tracking: sas && !!(drive || assist) && !saturated, alpha: scale(sub(omega, rig.omega), 1/dt) }
+}
+
 export function rotateCraft(rig: Rig, tensor: Tensor, axis: Vec, target: Vec, dt: number,
-                            external: Vec, wheels: number, assist: number): Rotation {
+                            external: Vec, wheels: number, assist: number, plant?: Plant): Rotation {
+  if (plant) return wheelStep(rig, tensor, axis, target, dt, external, wheels, assist, plant)
   const manual = norm(rig.torque)
   const sas = rig.sas && !manual
   const w = sas && rig.tracking ? zero : rig.omega
