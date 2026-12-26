@@ -15,7 +15,7 @@ interface Obligation {to:Party;amount:number;kind:Kind;reason:string;at:number}
 interface Hold {owner:Party;amount:number;at:number;reason:string}
 interface Loan {id:string;principal:number;interest:number;maturity:number}
 interface Policy {id:string;asset:string;limit:number;deductible:number;premium:number;start:number;end:number;status:'active'|'expired'|'excluded'|'claimable'|'settled';event?:string;lossAt?:number;paid?:number}
-interface OrderBill {ceiling:number;used:number;costs:{amount:number;reason:string}[]}
+interface OrderBill {ceiling:number;used:number;costs:{amount:number;reason:string;to?:Party;kind?:Kind}[]}
 interface State {
   accounts:Record<Party,number>;reserved:Record<Party,number>;postings:Entry[];holds:Record<string,Hold>;arrears:Obligation[]
   changes:{at:number;id:string;amount:number;reason:string}[];orders:Record<string,OrderBill>;executing?:string
@@ -58,7 +58,9 @@ function post(w:World,from:Party,to:Party,amount:number,kind:Kind,reason:string,
   s.accounts[from]-=amount;s.accounts[to]+=amount
   s.postings.push({from,to,amount,kind,reason,at:w.now,accrued})
 }
-function collect(w:World){
+// A refund can clear old bills just like a receipt. Collect only after
+// posting any purchase and fee secured by the released collateral.
+export function collect(w:World){
   const s=state(w)
   while(s.arrears.length){
     const row=s.arrears[0]
@@ -77,16 +79,22 @@ export function transfer(w:World,from:Party,to:Party,amount:number,kind:Kind,rea
 export function invoice(w:World,amount:number,reason:string,to:Party='suppliers',kind:Kind='capital'){
   money(amount);if(!amount)return
   const s=state(w)
-  if(amount<=available(w))return post(w,'agency',to,amount,kind,reason)
+  if(amount<=available(w))return debit(w,amount,reason,to,kind)
   s.arrears.push({at:w.now,amount,to,kind,reason})
   s.firstInsolvency??=w.now
   const data={amount,to,kind,reason};record(w,'unfunded_bill',data);log(w,'arrears',data)
 }
-export function charge(w:World,amount:number,reason:string):void {
-  const s=state(w);money(amount);if(!amount)return
+function debit(w:World,amount:number,reason:string,to?:Party,kind?:Kind){
+  const s=state(w)
+  if(s.executing){
+    const b=s.orders[s.executing]
+    b.costs.push(to?{amount,reason,to,kind}:{amount,reason});b.used+=amount
+  }else post(w,'agency',to??'suppliers',amount,kind??'capital',reason)
+}
+export function charge(w:World,amount:number,reason:string,to?:Party,kind?:Kind):void {
+  money(amount);if(!amount)return
   if(available(w)<amount)fail('CREDIT','Insufficient uncommitted credits or prepaid order authority')
-  if(s.executing){const b=s.orders[s.executing];b.costs.push({amount,reason});b.used+=amount;return}
-  post(w,'agency','suppliers',amount,'capital',reason)
+  debit(w,amount,reason,to,kind)
 }
 // Generic grants are not evidence of a delivered customer service.
 export function earn(w:World,amount:number,reason:string):void {
@@ -111,7 +119,7 @@ export function receive(w:World,s:Signal){
   const id=String(s.data.order),f=state(w),b=f.orders[id]
   if(!b)return
   release(w,id);delete f.orders[id]
-  if(s.data.state==='confirmed')for(const row of b.costs)post(w,'agency','suppliers',row.amount,'capital',row.reason)
+  if(s.data.state==='confirmed')for(const row of b.costs)post(w,'agency',row.to??'suppliers',row.amount,row.kind??'capital',row.reason)
   collect(w)
 }
 

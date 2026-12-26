@@ -312,8 +312,15 @@ export function renewed(w:World,from:number,until:number){
     const owner=permit.data.owner as Access,grant=w.grants[owner.grant]
     if(!grant||grant.from<from||grant.actor!==owner.actor)return false
     const terms=permit.data.terms as Data
-    const previous=facts.findLast(f=>f.time<from&&f.asset===r.asset&&f.tag==='route_authorized'&&(f.data.terms as Data).route===terms.route)
-    return !!previous&&Number((previous.data.terms as Data).until)<=r.departure
+    // Follow this slot back through uninterrupted renewals. A fresh trial
+    // series after turnover starts a different mandate, even on the same hull.
+    for(let i=permit.id-2;i>=0;i--){
+      const prior=facts[i]
+      if(prior.asset!==r.asset||prior.tag!=='route_authorized'||(prior.data.terms as Data).route!==terms.route)continue
+      if(prior.time<from)return tick(Number((prior.data.terms as Data).until))<=r.departure
+      if(!prior.data.renewed)return false
+    }
+    return false
   })
 }
 export function commissioned(w:World,siteId:string){

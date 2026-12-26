@@ -59,10 +59,16 @@ function production(w:World,s:Network){
   }
 }
 function checkBooking(w:World,d:Obligation){
-  const s=x(w).network,c=corridor(w,d.corridor),n=d.amount-d.accepted
+  const s=x(w).network,c=corridor(w,d.corridor)
   d.attempted=w.now
   const pending=s.journeys.filter(j=>j.duty===d.id&&j.to===d.asset&&j.cargo.mg>0)
-  if(pending.reduce((sum,j)=>sum+j.amount,0)>=n){
+  // Size this booking against eligible cargo already committed to the same
+  // terminal. Only unloading can settle the duty.
+  let n=d.amount-d.accepted
+  for(const j of pending)for(const origin in j.cargo.origins){
+    if(origin!==d.asset)n-=j.cargo.origins[origin].fresh/1e6
+  }
+  if(n<=1e-9){
     d.attemptFact=record(w,'slot_released',{duty:d.id,reason:'prior consignment',pending:pending.map(j=>j.id)},c.source,pending.map(j=>j.parent));return
   }
   const reason=impediment(w,c,n)

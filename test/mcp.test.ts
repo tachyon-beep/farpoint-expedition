@@ -112,6 +112,7 @@ test('two MCP processes share a mission; preview, fly, recover from conflict and
   }
   const { id } = await call(planner, 'start_mission', { scenario: 'academy', assists: false })
   assert.ok(typeof id === 'string')
+  assert.ok((await planner.callTool({ name: 'plan_transfer', arguments: { id, target: '' } })).isError)
   const { plan } = await call(planner, 'plan_transfer', { id, altitude: 200000 })
   const { departure, arrival, secondsBetweenBurnCenters } = plan as Record<string, number>
   const command = { id, revision: 0, actions: [{ op: 'burn', prograde: departure }, { op: 'burn', prograde: arrival, delay: secondsBetweenBurnCenters - 4 }] }

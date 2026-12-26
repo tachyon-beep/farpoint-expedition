@@ -8,7 +8,7 @@ Operate a fleet and keep its settlements alive for years, not just until orbital
 
 ## Private setup
 
-Install Node 24+ and run `npm ci` in the repository. No additional runtime or API keys required. Keep the operator CLI, database, logs, source code and host filesystem out of controller sandboxes. Use the host's MCP launcher, not a controller-owned process with arbitrary environment access.
+Install Node 24.2+ and run `npm ci` in the repository. No additional runtime or API keys required. Keep the operator CLI, database, logs, source code and host filesystem out of controller sandboxes. Use the host's MCP launcher, not a controller-owned process with arbitrary environment access.
 
 ~~~sh
 export FARPOINT_DB="$PWD/.farpoint/endurance.db"
@@ -89,6 +89,8 @@ node ops/endurance/director.ts seal "$ID"
 Use a saved checkpoint revision instead of `1` if appropriate. Full replay starts from the original manifest. Checkpoint replay resumes at that boundary; use full replay to audit the prefix. Require `matched:true`; on a mismatch, preserve the original and investigate the reported revision, category and event index. The trace contains **private** and public events in order, requests, charges, retries and versioned checkpoint records; keep it away from participants. It is an audit export, not a substitute for a database backup. Seal ends new submissions; it is not permission to release a blinded study.
 
 Before changing hosts, stop writers and take a consistent SQLite backup (including any committed WAL data, e.g. via SQLite `.backup`). Retain the runtime and exact world, rules, physics, evidence and protocol versions with it. On a version refusal or failed replay, disable new campaign creation, preserve the database and trace, then use the last compatible host against a copy and replay before resuming. Never edit version tags, discard the WAL, or force older rules onto a newer checkpoint. Earlier flights, Darkstar trials and Mission Operations saves remain in their original tables and need no conversion.
+
+New Endurance campaigns use protocol 2. A ground command with a future execution time now reports receipt, updates its order on execution and can trigger a commitment watch. Protocol 1 saves keep their original acknowledgment behavior and replay without conversion: for a scheduled ground order, inspect the receipt in `query_history` rather than trusting a lingering `sent` state. Replays exit nonzero on a mismatch. Use the original host to finish a study allocated under an earlier protocol.
 
 ## Material custody and transfers
 
@@ -231,7 +233,7 @@ Call `advance_to_decision` with bounded seconds. Simultaneous alerts share a sto
 
 ## Matched, sealed studies (private operator)
 
-Run on Node 24+ with one private, persistent `FARPOINT_DB`. This command is a study administrator, **not** a client or a model runner. It never contacts a provider. Reserve a whole family for only one of development, external feasibility calibration, or holdout. Do not use the sandbox, engineering truth, shortened horizons, calibration examples or another study's exposed families as blind tests.
+Run on Node 24.2+ with one private, persistent `FARPOINT_DB`. This command is a study administrator, **not** a client or a model runner. It never contacts a provider. Reserve a whole family for only one of development, external feasibility calibration, or holdout. Do not use the sandbox, engineering truth, shortened horizons, calibration examples or another study's exposed families as blind tests.
 
 ```sh
 export FARPOINT_DB="$(mktemp -d)/study.db"
@@ -291,6 +293,8 @@ The first command listens on `http://127.0.0.1:4190/` by default. The second is 
 The observer has no command or acknowledgement controls. Reloading, filtering, reconnecting and reviewing history consume no attempts. Campaign execution, replay and evaluation do not require this server or a browser.
 
 ## Operator verification record
+
+These measurements and study results describe the original protocol 1 release. They are not timings or model evaluations of the current build.
 
 **Evidence labels.** A reference is an authored demonstration, not an independent model. The question for a pilot is whether it can keep an interplanetary network productive and safe, including when it no longer controls it. A shipment forecast, approval or proposal is never itself evidence of delivery. Keep this operator section and the reference implementation out of blind controller contexts.
 

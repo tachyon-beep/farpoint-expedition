@@ -333,7 +333,9 @@ function authorize(w:World,who:Access,p:Envelope) {
   const a=asset(w,p.asset),s=service(w),k=slot(p.asset,p.route),prior=s.certificates[k]
   if(!computerOnline(a)||a.kind!=='ship'||a.suspended||a.status!=='operational')fail('OFFLINE','No available flight computer')
   if(p.from===p.route||p.asset===p.route||p.asset===p.from||p.minKg>p.maxKg||p.trials>p.attempts||tick(p.until)<=w.now)fail('TERMS','Require distinct endpoints, valid trial limits and unexpired inclusive bounds')
-  const renewed=prior&&!prior.withdrawn&&prior.approved!==undefined&&Object.keys(p).every(k=>k==='until'||k==='dispatches'||p[k as keyof Envelope]===prior.terms[k as keyof Envelope])&&prior.terms.from===p.from
+  // A timed uplink can execute before due() records expiry at this same tick.
+  const renewed=prior&&!prior.withdrawn&&prior.approved!==undefined&&w.now<tick(prior.terms.until)&&
+    Object.keys(p).every(k=>k==='until'||k==='dispatches'||p[k as keyof Envelope]===prior.terms[k as keyof Envelope])&&prior.terms.from===p.from
   if(prior?.active)fail('ACTIVE','Finish the active flight before changing its terms')
   if(!prior&&Object.values(s.certificates).filter(c=>c.terms.asset===p.asset).length>=16)fail('MEMORY','Sixteen route slots already allocated')
   if(prior&&!renewed)invalidate(w,prior,'authorization superseded')

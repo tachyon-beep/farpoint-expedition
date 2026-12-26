@@ -37,6 +37,14 @@ export function breathable(a:Asset,n:number){
   const p=a.flight.plant!,rt=8.314*p.cabinK/(3*n)
   return p.cabinK>=255&&p.cabinK<=322&&p.oxygen*rt/.032>=14000&&p.co2*rt/.044<2000
 }
+export function workingHatch(w:World,a:Asset){
+  return operating(w,a,'port')&&factor(w,a,'seal')>0
+}
+export function habitable(w:World,a:Asset,n:number){
+  const p=a.flight.plant!
+  return a.status==='operational'&&!a.suspended&&!a.power.outage&&p.bus.life&&p.powered&&p.bus.coolant&&!p.faults.coolant&&
+    factor(w,a,'filter')>0&&(a.kind==='ship'||operating(w,a,'habitat'))&&breathable(a,n)&&!p.incapacitated&&p.water>0&&a.ship.supplies>0
+}
 /** The physical manifest is the only population counter used by the plant. */
 export function deficit(w:World,a:Asset){
   const p=a.flight.plant!,n=a.ship.crew.length

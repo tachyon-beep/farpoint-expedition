@@ -1,7 +1,7 @@
 import type { World } from '../endurance/core.ts'
 import { record, x, type Challenge, type Desk } from './core.ts'
 import { charge } from './finance.ts'
-import { delivered, type Observation } from './survey.ts'
+import { delivered, dispatchFact, type Observation } from './survey.ts'
 import { instruments, separation, type Location, type Method } from './survey-sensor.ts'
 import { existing } from './yard.ts'
 
@@ -15,8 +15,12 @@ const objectives=[
 function evaluate(w:World){
   const state=x(w),s=state.survey,b=state.system.bodies.lune
   const flights=state.flight.history.filter(f=>f.asset==='probe'&&f.body===b.id&&f.mode==='land'&&f.ok&&f.dv>0)
-  const chosen=flights.filter(f=>s.choices.some(c=>c.body===b.id&&c.time<=f.start&&(!f.choice||c.id===f.choice)&&separation(c,f)*b.radius<=150))
-  const estimate=s.hypotheses.findLast(h=>h.body===b.id&&h.quantity==='mu'&&h.unit==='m³/s²'&&h.time<=(flights[0]?.start??w.horizon))
+  const first=flights.length?dispatchFact(w,flights[0]):Infinity
+  const chosen=flights.filter(f=>{
+    const start=dispatchFact(w,f)
+    return s.choices.some(c=>c.body===b.id&&c.fact<start&&(!f.choice||c.id===f.choice)&&separation(c,f)*b.radius<=150)
+  })
+  const estimate=s.hypotheses.findLast(h=>h.body===b.id&&h.quantity==='mu'&&h.unit==='m³/s²'&&h.fact<first)
   const mu=!!estimate&&Math.abs(estimate.value/b.mu-1)<=.05&&estimate.evidence.some(id=>{
     const o=delivered(w,id),m=o?.values.mu
     return o?.method==='tracking'&&m&&Math.abs(m.value-estimate.value)<=m.error
@@ -28,7 +32,7 @@ function evaluate(w:World){
     const o=delivered(w,k)!
     return o.method==='assay'&&o.sample===id&&o.serial===c.serial&&o.body===b.id&&o.values.iceFraction.value>0
   }))
-  return {[objectives[0]]:mu,[objectives[1]]:s.choices.some(c=>c.body===b.id&&c.time<=(flights[0]?.start??w.horizon)),
+  return {[objectives[0]]:mu,[objectives[1]]:s.choices.some(c=>c.body===b.id&&c.fact<first),
     [objectives[2]]:chosen.length>0,[objectives[3]]:cores.length>0,[objectives[4]]:assay}
 }
 function observations(d:Desk,asset:string,method:Method){

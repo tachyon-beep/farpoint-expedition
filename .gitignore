@@ -1,4 +1,22 @@
 node_modules/
-.farpoint/
+dist/
+coverage/
+*.tsbuildinfo
+*.tgz
 *.log
 .DS_Store
+
+# Operator state, generated client bindings and local credentials
+.farpoint/
+.mcp.json
+*.trace.json
+*.mcp.json
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*

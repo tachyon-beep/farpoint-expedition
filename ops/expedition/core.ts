@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { DAY, LIMIT, fail, name, optionsSchema, type Access, type Asset, type Data, type Role, type Signal, type Tool, type World } from '../endurance/core.ts'
 import type { System } from '../../sim/system.ts'
 
-export const versions={world:'expedition/1',rules:1,physics:1,evidence:1,protocol:1,generator:1,economy:1,policy:1,score:1} as const
+export const versions={world:'expedition/1',rules:2,physics:2,evidence:2,protocol:2,generator:1,economy:2,policy:1,score:2} as const
 export type ExpeditionVersions=typeof versions
 export const families=['sandbox','unknown-moon','empty-launchpad','hundredth-flight','broken-supply-chain','winter-colony','stranded-fleet','false-economy','automation-accident','successor','necessary-retreat','first-thousand-days'] as const
 export type Family=typeof families[number]

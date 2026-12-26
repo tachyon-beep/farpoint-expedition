@@ -90,7 +90,7 @@ function register<S extends z.ZodObject>(name: string, description: string, sche
   const { $schema, ...input } = z.toJSONSchema(schema, { target: 'draft-7', io: 'input' })
   registry.set(name, {
     tool: { name, description, inputSchema: input as Tool['inputSchema'],
-      annotations: { readOnlyHint: !write, destructiveHint: false, idempotentHint: !write, openWorldHint: false } },
+      annotations: { readOnlyHint: !write, destructiveHint: write, idempotentHint: !write, openWorldHint: false } },
     invoke: data => {
       const parsed = schema.safeParse(data)
       if (!parsed.success) throw new Error(z.prettifyError(parsed.error).slice(0, 1500))
@@ -166,7 +166,7 @@ register('plan_rendezvous', 'Match a selected independent ship on a near-circula
     return { revision: run.revision, ...(run.universe?.target && !args.seconds ? intercept(run) : rendezvousPlan(run, args.seconds)) }
   })
 register('plan_transfer', 'Read-only two-impulse plan to altitude (m), OR transfer to body id. Specify periapsis (m) for a finite burn search to a moon, parent or coplanar sibling planet. Start from a circular equatorial orbit. Inspect suggested periapsis; no guarantee of capture.',
-  z.strictObject({ id: idSchema, altitude: z.number().min(0).optional(), target: z.string().max(40).optional(), periapsis: z.number().min(0).optional() }), args => {
+  z.strictObject({ id: idSchema, altitude: z.number().min(0).optional(), target: z.string().min(1).max(40).optional(), periapsis: z.number().min(0).optional() }), args => {
     const run = db.get(args.id)
     if ((args.target === undefined) === (args.altitude === undefined) || (!args.target && args.periapsis !== undefined)) throw new Error('Choose altitude or target; periapsis only applies to target')
     if (run.docked) throw new Error('Undock before planning a transfer')
@@ -200,9 +200,10 @@ if (trialId) {
 }
 }
 
-server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: [
-  { uri: 'farpoint://handbook', name: 'Flight procedures', mimeType: 'text/plain' },
-] }))
+server.setRequestHandler(ListResourcesRequestSchema, () => {
+  endurance?.check()
+  return { resources: [{ uri: 'farpoint://handbook', name: 'Flight procedures', mimeType: 'text/plain' }] }
+})
 server.setRequestHandler(ReadResourceRequestSchema, ({ params }) => {
   if (params.uri !== 'farpoint://handbook') throw new McpError(ErrorCode.InvalidParams, 'Unknown resource')
   endurance?.check()

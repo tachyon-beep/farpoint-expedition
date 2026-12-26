@@ -197,7 +197,8 @@ function actuate(w:World,a:Asset,l:Leg,fix:pilot.Fix,response:pilot.Response){
     }
   }else if(response.phase!=='capture'){
     const available=s&&factor(w,a,'engine')*engineFactor(f)*engines[s.engine].thrust*s.engines
-    if(!available||s.fuel<=1e-8||free(w,a,'fuel')<=(p.reserveKg??0)+1e-8)fail('ENGINE','No free propellant or thrust path')
+    const budget=free(w,a,'fuel')-(p.reserveKg??0)
+    if(!available||s.fuel<=1e-8||budget<=1e-8)fail('ENGINE','No free propellant or thrust path')
     if(!plant.settled&&f.status==='flying'){
       if(!l.pressurizing){
         if(!count(f,'rcs')||!factor(w,a,'rcs'))fail('FEED','Require a pressure-settling manifold')
@@ -213,7 +214,10 @@ function actuate(w:World,a:Asset,l:Leg,fix:pilot.Fix,response:pilot.Response){
     // An idling pilot flame keeps the engine lit during a finite slew.
     // Never assign a body axis, velocity or contact state in guidance.
     const desired=norm(response.acceleration)*kg/available*alignment**3
-    const max=(free(w,a,'fuel')-(p.reserveKg??0))*engines[s.engine].isp*G0/(available*response.interval)
+    // A restricted line can deliver a larger fraction of demand at lower
+    // throttle. Bound a protected burn by rated flow, not the last fix's flow.
+    const ceiling=p.reserveKg?engines[s.engine].thrust*s.engines*(rig.upgrade?.thrust??1):available
+    const max=budget*engines[s.engine].isp*G0/(ceiling*response.interval)
     const throttle=Math.min(p.throttle??1,max,Math.max(1e-7,desired))
     if(!f.controls.throttle){
       try{ignition(a,throttle)}catch(e){
@@ -252,6 +256,7 @@ function cycle(w:World,a:Asset,l:Leg){
   }
   if(a.computer.sensors.faults.nav||a.computer.sensors.faults.imu||a.computer.sensors.faults.fuel)fail('CONTROL','Flight instrument unavailable')
   if(f.stages.length>1&&l.flying&&(!f.stages[0].fuel||!l.staged&&p.separateAt!==undefined&&f.expended-l.dv>=p.separateAt)){
+    if(p.reserveKg&&free(w,a,'fuel')-f.stages[0].fuel<p.reserveKg-1e-9)fail('RESERVE','Separation would leave less than the fuel reserve')
     cut(w,a);const booster=separate(w,a);l.staged=true
     l.fact=record(w,'course_separation',{id:l.id,booster:booster.id},a.id,[l.fact])
   }
@@ -294,8 +299,8 @@ export function dispatch(w:World,a:Asset,p:Course,access?:Access):void {
   }
   if(f.status==='flying'&&a.links.length)fail('LATCH','Release from the assembly first')
   const grant=access? w.grants[access.grant]:undefined
-  const until=tick(Math.min(w.now+(p.seconds??14400),w.horizon,grant?.until??Infinity))
-  if(until<=w.now)fail('LEASE','No remaining control interval')
+  const until=tick(w.now+(p.seconds??14400))
+  if(until>w.horizon||grant&&until>grant.until)fail('LEASE','Require authority for the full course interval')
   if(f.status!=='flying')depart(w,a)
   const id=`course_${a.id}_${test?(service.tests[a.id]??0)+1:'d'+Math.round(w.now*1e6)}`
   const fact=record(w,'course_dispatch',{id,course:p,until,access},a.id,chosen?[chosen.fact]:[])

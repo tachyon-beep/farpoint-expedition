@@ -8,6 +8,7 @@ import { page, pageFields, reason, record, x, type Desk } from './core.ts'
 import { labInUse as researchInUse } from './research.ts'
 import { depositAt, frame, instruments, isCore, isMap, methods, readings, separation, subpoint,
   type Core, type Estimate, type Exposure, type Location, type Measurement } from './survey-sensor.ts'
+import type { FlightProof } from './flight.ts'
 export { depositAt }
 export { unknownMoon } from './survey-moon.ts'
 
@@ -72,6 +73,14 @@ export function report(w:World){
 export function delivered(w:World,id:string):Observation|undefined{
   const row=x(w).survey.observations[id]
   if(row?.receivedAt!==undefined)return row as Observation
+}
+/** Commands can share a timestamp. Follow the completion's flight lineage
+ * through any diversion or separation to order preflight evidence exactly. */
+export function dispatchFact(w:World,flight:FlightProof){
+  const facts=x(w).facts
+  let fact=facts[flight.fact-1]
+  while(fact.tag!=='course_dispatch')fact=facts[fact.parents[0]-1]
+  return fact.id
 }
 export function localObservation(w:World,id:string,method:string,body?:string){
   const s=x(w).survey
@@ -226,12 +235,24 @@ function overlaps(a:Acquisition,p:Location,radius:Estimate){
 function decide(w:World,who:Access,p:z.infer<typeof select>){
   const s=x(w).survey,rows=citations(w,who,p.body,p.evidence),chosen=p.alternatives[p.index]
   if(!chosen)fail('CHOICE','Index the selected alternative from zero')
-  const radius=reference(x(w).system.bodies[p.body]).radius,used=new Set<string>()
+  const radius=reference(x(w).system.bodies[p.body]).radius,assigned=new Map<string,Location>()
+  // A wide footprint may be the only option for a later candidate. Reassign
+  // earlier matches when necessary, still using each calibration group once.
+  function match(point:Location,seen:Set<string>):boolean{
+    for(const row of rows){
+      const key=row.correlation
+      if(seen.has(key)||!isMap(row.method)||!overlaps(row,point,radius))continue
+      seen.add(key)
+      const prior=assigned.get(key)
+      if(prior&&!match(prior,seen))continue
+      assigned.set(key,point)
+      return true
+    }
+    return false
+  }
   for(const point of p.alternatives){
     if(p.alternatives.some(other=>other!==point&&separation(point,other)<1e-8))fail('EVIDENCE','Choose distinct candidate locations')
-    const observation=rows.find(o=>isMap(o.method)&&!used.has(o.correlation)&&overlaps(o,point,radius))
-    if(!observation)fail('EVIDENCE','Each alternative needs a distinct measured map footprint')
-    used.add(observation.correlation)
+    if(!match(point,new Set()))fail('EVIDENCE','Each alternative needs a distinct measured map footprint')
   }
   const data={...p,...chosen,id:'site'+(s.choices.length+1),time:w.now,actor:who.actor}
   s.choices.push({...data,fact:record(w,'site_chosen',data,undefined,rows.map(o=>o.fact))})

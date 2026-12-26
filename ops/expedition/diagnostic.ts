@@ -37,7 +37,7 @@ export function diagnose(ledger:Ledger,id:string,revision:number,rawRole:string,
       const request:Data={...c,revision:cursor}
       try{
         const observation=c.read?store.query(scratch,holder,c.tool,c.args):store.submit(scratch,holder,{
-          revision:cursor,key:`diagnostic-${label}-${i}`,tool:c.tool,args:c.args})
+          revision:cursor,key:`diagnostic-${scratch}-${i}`,tool:c.tool,args:c.args})
         diagnostic.decisions.push({request,observation})
         if(!c.read){cursor=Number(observation.revision);diagnostic.verdict='admissible'}
       }catch(error){

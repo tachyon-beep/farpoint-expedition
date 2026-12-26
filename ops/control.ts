@@ -71,8 +71,7 @@ function advance(a:Agency,dt:number) {
     if(!next) {a.now+=dt;return dt}
     focus(run,next.ship.id)
   }
-  const t=run.flight.t
-  if(!path(a,current(run)).down) a.metrics.blackoutSeconds+=dt
+  const t=run.flight.t,blackout=!path(a,current(run)).down
   try { new Clock(run).tick(dt) }
   catch(e) {
     if(!(e instanceof FlightStop)) throw e
@@ -81,6 +80,7 @@ function advance(a:Agency,dt:number) {
   }
   const elapsed=run.flight.t-t
   if(elapsed<0 || (!elapsed && run.flight.status!=='destroyed' && run.flight.status!=='landed')) throw new Error('No integration progress')
+  if(blackout)a.metrics.blackoutSeconds+=elapsed
   a.now=run.flight.t
   if(run.universe!.others.length) tickBerths(run,elapsed)
   return elapsed
@@ -189,7 +189,13 @@ function apply(a:Agency,actor:string,role:Role,request:Submission):Partial<Resul
     }
     case 'launch': {
       if(!leader(role) || a.options.family!=='sandbox') throw new Rejection('FORBIDDEN','Only the sandbox director can commission a new launch')
-      launch(a.run,request.design,request.payloads)
+      try { launch(a.run,request.design,request.payloads) }
+      catch(error) {
+        // Classic launch reports invalid hardware, pad and manifest as plain
+        // errors. Persist these as desk rejections, not simulator failures.
+        if(!(error instanceof Error) || error.constructor!==Error) throw error
+        throw new Rejection('INVALID_LAUNCH',error.message)
+      }
       for(const s of vessels(a.run)) if(!s.flight.plant) equip(a,s)
       balance(a.run); const ship=a.run.universe!.active.id
       log(a,op,'Commissioned on Haven pad',{actor,role,ship});return {ship}

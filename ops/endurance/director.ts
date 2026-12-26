@@ -35,7 +35,11 @@ function main([op,id,arg,extra]:string[]) {
       return op==='config'?config(w,who.role,ledger.db.location()!):store.query(id,who,'agency_briefing',{})
     }
     if(op==='trace')return store.trace(id)
-    if(op==='replay')return store.replay(id,Number(arg??0))
+    if(op==='replay'){
+      const replay=store.replay(id,Number(arg??0))
+      if(!replay.matched)process.exitCode=1
+      return replay
+    }
     if(op==='idle')store.idle(id)
     else if(op==='seal'){const w=store.get(id);if(w.autonomous&&w.now<w.horizon)store.idle(id);store.seal(id)}
     else if(op!=='report')throw new Error(usage)

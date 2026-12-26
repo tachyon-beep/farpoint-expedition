@@ -66,6 +66,10 @@ test('invalid protocols cannot allocate flights or make a used idle control look
   const idle = benchmark(db, ['report', 'trial', 'dev']).runs.find((row: { strategy: string }) => row.strategy === 'idle')
   db.fly({ id: idle.id, revision: 0, actions: [{ op: 'advance', seconds: 1 }] }, 'intruder', idle.id)
   assert.throws(() => benchmark(db, ['report', 'trial', 'dev']), /Idle control was used/)
+  const before = db.list()
+  assert.throws(() => benchmark(db, ['freeze', 'trial', 'fixed policy']), /Idle control was used/)
+  assert.deepEqual(db.list(), before)
+  assert.throws(() => benchmark(db, ['jobs', 'trial', 'holdout']), /not released/)
 })
 
 test('paired SDK pilots share a team budget; holdout stays closed until freeze, then seals all outcomes', async t => {

@@ -8,7 +8,7 @@ import { massOf } from '../endurance/recipes.ts'
 import { duty, factor } from '../endurance/reliability.ts'
 import { page, pageFields, reason, record, x, type Desk } from './core.ts'
 import { available, charge } from './finance.ts'
-import { delivered, labInUse as surveying } from './survey.ts'
+import { delivered, dispatchFact, labInUse as surveying } from './survey.ts'
 import { separation } from './survey-sensor.ts'
 import { builds, catalogue, measure, paths, services, verdict, type Conditions, type Construction, type Path, type Reading, type Verdict } from './technology.ts'
 import { qualified, release, reserve, staffed, supported } from './labor.ts'
@@ -117,7 +117,7 @@ function publish(w:World,t:Finding,parents:number[],keys:string[]=[]){
 function evidence(w:World,a:Asset,c:Claim,p:z.infer<typeof trialSchema>,conditions:Conditions,scope?:string[]){
   const r=x(w).research,protocol=catalogue[c.path],ids=p.observations??[],keys:string[]=[],parents=[c.fact]
   if(ids.length!==protocol.observations.length||!!p.flight!==protocol.flight)fail('EVIDENCE','Supply exactly the registered evidence methods and flight control')
-  const flight=p.flight&&x(w).flight.history.find(t=>t.id===p.flight&&t.received&&t.mode==='land'&&t.ok&&t.body===c.body&&t.start>=c.at)
+  const flight=p.flight&&x(w).flight.history.find(t=>t.id===p.flight&&t.received&&t.mode==='land'&&t.ok&&t.body===c.body&&c.fact<dispatchFact(w,t))
   if(protocol.flight){
     if(!flight||!flight.feedback||!flight.dv||scope&&!scope.includes(flight.asset))
       fail('EVIDENCE','Need a received controlled touchdown on this body after registration')
@@ -198,6 +198,10 @@ function fieldEffect(w:World,u:Unit,delta:number,unit:string){
   publish(w,{id:'effect:'+u.serial,op:'effect',asset:u.owner,serial:u.serial,claim:u.process,path:u.path,end:w.now,
     outcome:'measured',installedAt:u.installed,unit,improvement:u.effect},[u.fact])
 }
+export function propulsion(w:World,id:string,delivered:number){
+  const engine=active(w,id,'propulsion')
+  if(engine)fieldEffect(w,engine,delivered*.05/1.05,'m/s at fixed throttle-time')
+}
 export function recycled(w:World,id:string,savedKg:number){
   const u=active(w,id,'habitation')
   if(u)fieldEffect(w,u,savedKg,'kg water saved')
@@ -208,7 +212,8 @@ export function operational(w:World,id:string){
     const u=active(w,id,path)
     if(!u||u.firstEffect===undefined)continue
     const p=r.processes[u.process!]
-    if(p.state==='released'&&p.basis.length>=2&&p.at<=u.installed!&&u.installed!<=u.firstEffect&&u.firstEffect<=900*DAY)return true
+    if(p.state==='released'&&p.basis.length>=2&&p.at<=u.installed!&&u.installed!<=u.firstEffect&&
+       r.receipts.some(t=>t.op==='effect'&&t.serial===u.serial&&t.receivedAt<=900*DAY))return true
   }
   return false
 }
@@ -344,7 +349,7 @@ function install(w:World,j:Work,u:Unit){
   u.owner=target.id;u.state='installed';u.installed=w.now;u.expires=tick(w.now+builds[u.construction].lifeDays*DAY)
   ;(r.installed[target.id]??={})[u.path]=u.serial
   if(target.kind==='ship'){
-    u.meter=u.path==='entry'?target.flight.ablator:target.flight.expended
+    if(u.path==='entry')u.meter=target.flight.ablator
     refresh(w,target);invalidate(w,target.id,'technology commission '+u.serial)
   }
   return old?.serial
@@ -387,6 +392,7 @@ function settle(w:World,j:Work){
     }else if(j.op==='commission')t.removed=install(w,j,unit!)
     else if(j.op==='service'){
       unit!.state='installed';unit!.expires=tick(w.now+builds[unit!.construction].lifeDays*DAY)
+      if(unit!.path==='entry')unit!.meter=target.flight.ablator
       if(target.kind==='ship'){refresh(w,target);invalidate(w,target.id,'technology service '+unit!.serial)}
     }
     t.state=unit!.state;t.failures=unit!.failures;t.expires=unit!.expires;t.effect=unit!.effect
@@ -431,11 +437,7 @@ export function advance(w:World,dt:number){
     }
     const a=w.assets[id]
     if(a.kind!=='ship')continue
-    const engine=active(w,id,'propulsion'),shield=active(w,id,'entry')
-    if(engine){
-      if(a.flight.rig!.upgrade?.thrust===1.05)fieldEffect(w,engine,(a.flight.expended-engine.meter!)*.05/1.05,'m/s at fixed throttle-time')
-      engine.meter=a.flight.expended
-    }
+    const shield=active(w,id,'entry')
     if(shield){
       if((a.flight.rig!.upgrade?.shield??1)>1)fieldEffect(w,shield,(shield.meter!-a.flight.ablator)*75*.15/.85,'MJ/m² on shield')
       shield.meter=a.flight.ablator
@@ -478,7 +480,7 @@ export function transplant(w:World,a:Asset,b:Asset){
   for(const [from,to,u] of [[a,b,left],[b,a,right]] as const){
     const dst=r.installed[to.id]??={}
     if(!u){delete dst.propulsion;continue}
-    dst.propulsion=u.serial;u.owner=to.id;u.meter=to.flight.expended
+    dst.propulsion=u.serial;u.owner=to.id
     hold(w,from,u.serial,0,0);hold(w,to,u.serial,builds[u.construction].kg,0)
     u.fact=publish(w,{id:`transfer:${u.serial}:${w.now}:${to.id}`,asset:from.id,op:'transfer',outcome:'moved',path:u.path,serial:u.serial,claim:u.process,end:w.now,to:to.id},[u.fact])
   }

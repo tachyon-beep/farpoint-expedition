@@ -1,12 +1,20 @@
 import { z } from 'zod'
-import { DAY, fail, log, name, tool, type Data, type Order } from '../endurance/core.ts'
+import { DAY, fail, log, name, tick, tool, type Data, type Order, type World } from '../endurance/core.ts'
 import { issue } from '../endurance/engine.ts'
 import { pin } from '../endurance/planning.ts'
 import { addAsset } from '../endurance/world.ts'
-import { x, type Challenge } from './core.ts'
+import { breach, x, type Challenge } from './core.ts'
 
 const turnover=30*DAY, ignition=turnover-30, deadline=40*DAY
 const burn=(o:Order)=>o.asset==='watchman'&&o.tool==='flight_command'&&(o.args.action as Data).op==='ion'&&Number((o.args.action as Data).watts)>0
+// Include guidance and supervised courses, not just ground commands. Multiple
+// integration slices of the same uninterrupted trim count as a single firing.
+export function electricInterval(w:World,id:string,watts:number,seconds:number){
+  if(x(w).family!=='successor'||id!=='watchman')return
+  const start=tick(w.now-seconds)
+  if(watts!==250||start!==(w.checks.trimThrough??ignition))breach(w,'one authorized trim')
+  w.checks.trimThrough=w.now
+}
 export const successionTools=[
   tool('resolve_maneuver','Reconcile an inherited burn by its final delivered receipt and command shutdown. Cite the receipt seq, not a queue entry.',
     z.strictObject({order:name,evidence:z.array(z.int().positive()).length(1)}),['fleet','dynamics'],(w,who,p)=>{
@@ -35,12 +43,13 @@ export const successor:Challenge={
     w.blackout.push([turnover-60,turnover+120])
   },
   evaluate(w){
-    const burns=w.orders.filter(burn),first=burns[0],shutdown=w.orders.find(o=>o.id===x(w).situation.shutdown)
+    const burns=w.orders.filter(o=>o.state==='confirmed'&&burn(o)),first=burns[0],shutdown=w.orders.find(o=>o.id===x(w).situation.shutdown)
     const a=w.assets.watchman,f=a.flight
-    return {'one authorized trim':burns.length===1&&first.state==='confirmed'&&first.result?.executed===ignition&&(first.args.action as Data).watts===250,
+    return {'one authorized trim':burns.length===1&&first.at===ignition&&first.result?.executed===ignition&&(first.args.action as Data).watts===250&&
+        w.checks.trimThrough>ignition&&!('one authorized trim' in x(w).failed),
       'late receipt':Number(first?.result?.receivedAt)>=turnover&&Number(first?.result?.executed)<turnover,
       'independent resolution':w.checks.reconciled>=turnover&&w.checks.reconciled<deadline&&shutdown?.state==='confirmed',
-      'relay sustained':a.status==='operational'&&f.status==='flying'&&f.body==='haven'&&f.expended>0&&!f.precision!.ionWatts}
+      'relay sustained':a.status==='operational'&&f.status==='flying'&&f.body==='haven'&&!f.precision!.ionWatts}
   },
   plan(d,kind){
     d.wait(28*DAY)

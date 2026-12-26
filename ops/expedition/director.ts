@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { Ledger } from '../../ledger.ts'
-import { roles, type Role } from '../endurance/core.ts'
+import { DAY, roles, type Role } from '../endurance/core.ts'
 import { config } from '../endurance/director.ts'
 import { defaultAccess } from '../endurance/world.ts'
 import { families, optionsSchemaX, versions, type Family, type Options, type RunKind } from './core.ts'
@@ -54,7 +54,9 @@ function main([op,id,arg,extra,kind]:string[]){
         const {report:w,commands}=witness
         const expected=kind==='positive'||kind==='alternative'&&['broken-supply-chain','first-thousand-days'].includes(options.family)||
           options.family==='false-economy'&&(kind==='adverse'&&options.variant==='standard'||kind==='alternative'&&options.variant==='high')
-        const pass=witness.replay.matched&&witness.resumes.every(r=>r.matched)&&w.outcome===(expected?'success':'failed')&&(!expected||!witness.problem)
+        // An interrupted or rejected policy is not a valid negative control.
+        const pass=!witness.problem&&w.time===challenge(options.family)!.days*DAY&&w.outcome===(expected?'success':'failed')&&
+          witness.replay.matched&&witness.resumes.every(r=>r.matched)
         failed||=!pass
         console.log(JSON.stringify({options,kind,pass,id:w.id,system:w.system,versions:w.versions,attempts:w.attempts,cost:w.cost,time:w.time,
           outcome:w.outcome,unmet:w.unmet,firstMisses:w.firstMisses,gates:w.gates,problem:witness.problem,last:commands.at(-1)?.tool,
@@ -75,7 +77,11 @@ function main([op,id,arg,extra,kind]:string[]){
       return op==='config'?config(w,who.role,ledger.db.location()!):store.query(id,who,'agency_briefing',{})
     }
     if(op==='trace')return store.trace(id)
-    if(op==='replay')return store.replay(id,Number(arg??0))
+    if(op==='replay'){
+      const replay=store.replay(id,Number(arg??0))
+      if(!replay.matched)process.exitCode=1
+      return replay
+    }
     if(op==='idle')store.idle(id)
     else if(op==='seal'){
       const w=store.get(id)

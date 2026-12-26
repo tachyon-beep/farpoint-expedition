@@ -81,6 +81,27 @@ test('an interrupted course pays for both participants; an unflown recruit and a
   })
 })
 
+test('a timed or automatic hold one second before graduation interrupts both participants until the course resumes',()=>{
+  for(const automatic of [false,true]){
+    const w=world(),s=x(w).workforce,at=8*hour-1
+    command(w,'recruit_people',{asset:'home',crew:['Trainee'],skill:'resident'})
+    const course={asset:'home',instructor:'Ada',learner:'Trainee',skill:'engineer'}
+    command(w,'train_worker',course)
+    if(automatic)command(w,'install_controller',{asset:'home',controller:'stop',version:1,recipients:[],action:{op:'isolate',reason:'Work stop'},
+      sensor:{channel:'free',resource:'pump'},comparison:'at_least',threshold:1,minimum:0,at,until:DAY,
+      sampleEvery:30,maxAge:0,interval:30,reset:'resume',failure:'halt',cycles:1,dispatches:1,budget:1,trials:1})
+    else command(w,'suspend',{asset:'home',reason:'Work stop',when:{at}})
+    elapse(w,8*hour)
+    assert.deepEqual(s.people.Trainee.skills,[])
+    assert.equal(s.people.Trainee.credit.engineer,at)
+    assert.equal(s.people.Ada.worked,at)
+    command(w,'suspend',{asset:'home',release:true,reason:'Clear to resume'})
+    command(w,'train_worker',course)
+    elapse(w,1)
+    assert.deepEqual(s.people.Trainee.skills,['engineer'])
+  }
+})
+
 test('workshop automation holds real machine time and cannot take a named engineering watch',()=>{
   const w=world()
   withSystem(x(w).system,()=>{

@@ -68,6 +68,19 @@ test('disposable matched bank: sealed truth, SDK interruption, retry, cold relie
   assert.throws(()=>study(ledger,['new','renamed',JSON.stringify({...p,variants:{'necessary-retreat':'relief'}})]),/already allocated/)
   assert.throws(()=>run('freeze'),/development duty/)
   assert.throws(()=>run('freeze',JSON.stringify({...protocol,primary:['one','one']})),/distinct/)
+  const desk=['bank','dev','1','one','solo'],firstTurn=await host(ledger,[...desk,'prepare'])
+  const handover={tool:'handover',args:{successor:'dawn',reason:'relief',revision:0,key:'final'}}
+  const stopped=await host(ledger,[...desk,'respond',String(firstTurn.round)],{
+    model:'openai-codex/gpt-6.3-astra',inference:'default',output:JSON.stringify({calls:[handover],stop:true})})
+  assert.equal(defaultAccess(store.get(dev.jobs.find(j=>j.strategy==='one')!.id)).actor,'dawn')
+  assert.equal(stopped.state,'stop')
+  assert.equal((await host(ledger,[...desk,'prepare'])).state,'stop')
+  const capped=['bank','dev','1','exhausted','solo'],lastTurn=await host(ledger,[...capped,'prepare'])
+  const lastReply=await host(ledger,[...capped,'respond',String(lastTurn.round)],{
+    model:'openai-codex/gpt-6.3-astra',inference:'default',output:'{}',
+    usage:{provider:'test',receipt:'partial',input:Number(plan.limits.tokens)-1,output:1}})
+  assert.equal(lastReply.state,'continue')
+  assert.equal((await host(ledger,[...capped,'prepare'])).state,'exhausted')
   await host(ledger,['bank','dev','1','rules'])
   const development=run('report','dev') as Result
   assert.equal(development.runs.find(r=>r.strategy==='idle')?.report.outcome,'failed')
@@ -86,7 +99,8 @@ test('disposable matched bank: sealed truth, SDK interruption, retry, cold relie
   const respond=(round:unknown,calls:Data[],other:Data={})=>host(ledger,['bank','holdout','1','one','solo','respond',String(round)],{
     model:'openai-codex/gpt-6.3-astra',inference:'default',output:JSON.stringify({calls,note:'old-private-message'}),
     usage:{provider:'test',receipt:`test-${round}`,input:30,output:10,total:40,usdMicros:13},...other})
-  const note={tool:'team_note',args:{text:'public shift record',revision:0,key:'once'}}
+  // A controller key may coincide with the later operator diagnostic label.
+  const note={tool:'team_note',args:{text:'public shift record',revision:0,key:'diagnostic-earlier-0'}}
   const first=await broker('prepare')
   await respond(first.round,[note]) // discard the answer to a committed change
   const retry=await broker('prepare')

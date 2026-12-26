@@ -8,7 +8,7 @@ import { addAsset } from '../endurance/world.ts'
 import { page, pageFields, record, x } from './core.ts'
 import { compile, draftSchema, draw, drawing, installed, type Drawing } from './drawing.ts'
 import { boosterDesign, divide } from './separation.ts'
-import { split } from './yard.ts'
+import { identityTaken, split } from './yard.ts'
 
 export { draw, drawing, init, install, installed, type Draft, type Drawing, type Component } from './drawing.ts'
 export type { Hull } from '../../sim/hardware.ts'
@@ -34,7 +34,10 @@ export function separate(w:World,a:Asset):Asset {
   if(free(w,a,'fuel')+1e-9<kg)fail('CLAIM','Release protected fuel before separation')
   const fuel:Record<string,number>={}
   for(const p of rig.parts)if(p.kind==='tank'&&p.stage===index)fuel[p.id]=h.mounts[p.id].fuel!
-  const before=properties(f),id=uid(w,'booster')
+  const before=properties(f)
+  // The public registry and the generated ID sequence share a namespace.
+  let id=uid(w,'booster')
+  while(identityTaken(w,id))id=uid(w,'booster')
   const booster=addAsset(w,{id,design,body:'haven',altitude:0,capacity:0,modules:['radio','solar','engine','port'],
     cadence:a.cadence,precision:f.precision?.mode==='perturbed',
     inventory:{fuel:0,water:0,oxygen:0,rcs:0,electric:0}})

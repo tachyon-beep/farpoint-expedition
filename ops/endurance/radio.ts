@@ -86,10 +86,14 @@ function path(w:World,a:Asset) {
 function ack(w:World,o:Order,state:string,result:Data={}) {
   if(state!=='received')o.phase='done'
   const data={order:o.id,tool:o.tool,state,result,executed:w.now}
-  if(w.x&&asset(w,o.asset).ground)receive(w,{asset:o.asset,tag:'receipt',data,measuredAt:w.now})
+  // Endurance protocol 1 recorded ground receipts without reducing them
+  // into the pending order. Preserve that behavior only for those saves.
+  if((w.x||w.versions.protocol>=2)&&asset(w,o.asset).ground)receive(w,{asset:o.asset,tag:'receipt',data,measuredAt:w.now})
   else emit(w,o.asset,'receipt',data)
 }
-const terminal=(o:Order)=>['confirmed','rejected','expired','cancelled'].includes(o.state)
+// A received acknowledgement is not an execution result. Only ground-visible
+// state, never the onboard phase, determines whether a reply is outstanding.
+export const pendingOrder=(o:Order)=>o.state==='queued'||o.state==='sent'||o.state==='received'
 export function publicOrder(o:Order) {
   return {id:o.id,asset:o.asset,tool:o.tool,created:o.created,expires:o.expires,at:o.at,owner:o.auth.role,state:o.state,result:o.result}
 }
@@ -114,7 +118,7 @@ export const tools=[
   },{read:true}),
   tool('cancel_transmission','Withdraw unsent intent, otherwise transmit a competing cancellation. A completed physical operation cannot be undone.',z.strictObject({order:name}),[],(w,who,p)=>{
     const o=w.orders.find(o=>o.id===p.order)
-    if(!o||o.auth.role!==who.role&&!['director','solo'].includes(who.role)||terminal(o))fail('ORDER','No cancellable intent in scope')
+    if(!o||o.auth.role!==who.role&&!['director','solo'].includes(who.role)||!pendingOrder(o))fail('ORDER','No cancellable intent in scope')
     if(o.state==='queued'){
       if(w.x)profile().finance.cancelOrder(w,o)
       o.state='cancelled';o.phase='done';log(w,'withdrawn',{order:o.id});return {order:o.id,state:o.state}

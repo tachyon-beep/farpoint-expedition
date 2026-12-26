@@ -173,8 +173,9 @@ function cancel(a:Agency,s:Stored,id:string) {
   const o=sequence(a,id),c=a.computers[o.ship]
   if(terminal(o.phase)||c.servicing===id) throw new Error('Command already completed or irreversible')
   if(c.work?.order===id) delete c.work
-  if(c.program?.order===id) {stop(s);delete c.program}
-  acknowledge(a,o,'cancelled','Cancelled onboard')
+  const program=c.program?.order===id?c.program:undefined
+  if(program) {stop(s);delete c.program}
+  acknowledge(a,o,'cancelled','Cancelled onboard',program?.machine.executed)
 }
 export function dispatch(a:Agency) {
   const due=a.orders.filter(x=>x.phase==='received' && x.due!<=a.now+eps).sort(orderByTime)

@@ -4,6 +4,7 @@ import { issue } from './engine.ts'
 import { profile, scope } from '../expedition/bridge.ts'
 import { commitments, cost, target } from './strategy.ts'
 import { citations, milestones, page, pageFields, pin, tools as planningTools, watchLimit, type Planning } from './planning.ts'
+import { pendingOrder } from './radio.ts'
 export { processWatches } from './planning.ts'
 
 interface Review {
@@ -187,7 +188,7 @@ function queryTeam(w:World,who:Access,p:z.infer<typeof team>) {
     }
     case 'decisions':return page(a.knowledge.filter(k=>k.kind==='decision'&&(k.visibility!=='role'||k.role===who.role)&&(!p.role||k.role===p.role)&&(!p.id||k.id===p.id)),p)
     case 'receipts': {
-      const rows=page(w.orders.filter(o=>(!p.role||p.role===o.auth.role)&&(!p.id||o.id===p.id)&&(!p.pending||['queued','sent','received'].includes(o.state))),p)
+      const rows=page(w.orders.filter(o=>(!p.role||p.role===o.auth.role)&&(!p.id||o.id===p.id)&&(!p.pending||pendingOrder(o))),p)
       return {...rows,items:rows.items.map(({id,asset,auth,tool,args,created,expires,state,result})=>({id,asset,author:auth.actor,owner:auth.role,tool,args,created,expires,state,result}))}
     }
   }
@@ -217,7 +218,7 @@ export function brief(w:World,who:Access):Data {
   for(const x of a.watches) if(x.retired===undefined&&x.last&&!x.acknowledged) {
     if(nAlerts++<3) alerts.push({watch:x.id,owner:x.owner,reason:x.condition.kind,at:x.firedAt,evidence:x.last.evidence,age:x.last.age,asset:x.last.asset})
   }
-  for(const o of w.orders) if(['queued','sent','received'].includes(o.state)) {
+  for(const o of w.orders) if(pendingOrder(o)) {
     if(nReceipts++<3) receipts.push({id:o.id,tool:o.tool,owner:o.auth.role,state:o.state,expires:o.expires})
   }
   for(let i=a.notes.length-1;i>=0;i--) {

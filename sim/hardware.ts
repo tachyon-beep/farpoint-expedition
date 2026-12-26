@@ -95,20 +95,22 @@ export function feed(f:Flight) {
     if(!p.failed&&p.kind==='tank'&&p.stage===active&&m.fuel!>1e-8)supply[p.id]=Infinity
   }
   if(!s)return
-  const e=engines[s.engine],demand=e.thrust/(e.isp*G0)*h.throttle*(rig.upgrade?.thrust??1)
-  for(const p of rig.parts)if(p.kind==='engine'&&p.stage===active&&!p.failed) {
-    const m=h.mounts[p.id]
-    if(!m.powered||!m.linked)continue
-    m.flow=route(rig,'fuel',supply,p.id,demand).delivered
-    h.flow+=m.flow
-  }
+  // Ignition and pumping are mutually exclusive. Reserve the actual transfer
+  // before estimating what an idle engine could draw on the remaining lines.
   if(h.pump) {
     const pump=h.pump,m=h.mounts[pump.from],to=h.mounts[pump.to]
     pump.rate=0
     if(m?.powered&&to?.powered&&m.linked&&to.linked&&!rig.parts[h.index[pump.from]].failed&&!rig.parts[h.index[pump.to]].failed)
       pump.rate=route(rig,'fuel',{[pump.from]:100},pump.to,100).delivered
     // Pump withdrawals are settled separately from engine draws.
-    if(m)m.flow-=pump.rate
+    if(m)m.flow=0
+  }
+  const e=engines[s.engine],demand=e.thrust/(e.isp*G0)*h.throttle*(rig.upgrade?.thrust??1)
+  for(const p of rig.parts)if(p.kind==='engine'&&p.stage===active&&!p.failed) {
+    const m=h.mounts[p.id]
+    if(!m.powered||!m.linked)continue
+    m.flow=route(rig,'fuel',supply,p.id,demand).delivered
+    h.flow+=m.flow
   }
 }
 
@@ -136,7 +138,10 @@ export function feedMass(f:Flight) {
   }
   return limit
 }
-export function consumeFuel(f:Flight,kg:number) {
+
+// During a burn the nozzles and the tanks must use the same flow split.
+// Keep it intact until the loads for this interval have been applied.
+export function withdrawFuel(f:Flight,kg:number) {
   const rig=f.rig!,h=rig.hull!
   let depleted=false
   for(const p of rig.parts)if(p.kind==='tank') {
@@ -145,13 +150,17 @@ export function consumeFuel(f:Flight,kg:number) {
     m.fuel=Math.max(0,m.fuel!-kg*m.flow/h.flow)
     if(m.fuel<=1e-8)depleted=true
   }
-  if(depleted) {
-    feed(f)
-    if(!h.flow&&f.stages[0].fuel>1e-8) {
-      f.controls.throttle=0
-      event(f,'Feed starvation · isolated propellant retained')
-    }
+  return depleted
+}
+export function resolveDepletion(f:Flight) {
+  feed(f)
+  if(!f.rig!.hull!.flow&&f.stages[0].fuel>1e-8) {
+    f.controls.throttle=0
+    event(f,'Feed starvation · isolated propellant retained')
   }
+}
+export function consumeFuel(f:Flight,kg:number) {
+  if(withdrawFuel(f,kg))resolveDepletion(f)
 }
 export function leak(f:Flight,kg:number) {
   const h=f.rig!.hull!,s=f.stages[0]

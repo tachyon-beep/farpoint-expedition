@@ -8,10 +8,12 @@ import { due } from '../ops/endurance/industry.ts'
 import { addAsset, connect, defaultAccess } from '../ops/endurance/world.ts'
 import { proof } from '../ops/expedition/cadence.ts'
 import { charter, continuation, refuge } from '../ops/expedition/charter.ts'
-import { x } from '../ops/expedition/core.ts'
+import { record, x } from '../ops/expedition/core.ts'
+import { reserve as assignWatch } from '../ops/expedition/labor.ts'
 import { create, withSystem } from '../ops/expedition/profile.ts'
 import { allocate } from '../ops/expedition/reference.ts'
 import { ExpeditionStore } from '../ops/expedition/store.ts'
+import { setup } from '../ops/expedition/workforce.ts'
 import { existing } from '../ops/expedition/yard.ts'
 
 const seed=42,family='first-thousand-days' as const
@@ -74,6 +76,36 @@ test('the two exchange endpoints and both flight dates are mandatory; final acce
   }
 })
 
+test('bootstrap skips an earlier trading partner with no production and retains the first viable pair',()=>{
+  const w=create('three-nodes',{family,seed}),s=x(w)
+  withSystem(s.system,()=>{
+    const location={body:'lune',lat:0,lon:-165}
+    for(const id of ['field','depot','mine']){
+      addAsset(w,{...location,id,kind:'site',crew:id==='field'?['A','B','C','D']:[],
+        inventory:{uranium:20,oxygen:60,water:60,food:60}})
+      s.launch.sites[id]={...location,asset:'lander',at:100,fact:record(w,'commissioned',{},id)}
+    }
+    const ship=existing(w,{id:'return',...location,altitude:0,inventory:{food:40,oxygen:20,water:20}},
+      {drawing:'escape',payloadKg:2000,modules:['cabin','port','relay','rcs','battery']})
+    connect(w,'field',ship.id);setup(w);due(w)
+    assignWatch(w,'field','engineer',w.horizon,'watch:field:engineer').kind='watch'
+    s.survey.choices.push({...location,id:'descent',time:1,alternatives:[location,{...location,lon:-155}],
+      evidence:['map1','map2'],fact:record(w,'site_chosen',{}),actor:'solo',reason:'local ice'})
+    const fact=record(w,'landed',{},'lander')
+    s.flight.history.push({...location,id:'approach',asset:'lander',mode:'land',from:'haven',start:2,end:10,distance:0,
+      ok:true,fact,received:11,reason:'touchdown',choice:'descent',dv:100,feedback:1,cycles:1,peakHeat:0,error:0,diverted:false,trace:[]})
+    s.launch.flights.lander={ship:'lander',body:'haven',serial:'hull',agency:true,built:true,provider:false,departed:2,
+      ascent:true,expended:100,payloadKg:100,items:{},fact,landed:10}
+    for(const to of ['depot','mine'])s.cadence.receipts.push({asset:'jet',serial:'ship',from:'field',to,good:'ore',kg:10,
+      departure:200,landed:300,accepted:400,demand:'mineral',load:'load',receipt:to,flight:1,distance:1500,qualified:true,fact})
+    w.checks['mine:made']=1;w.now=400*DAY
+    charter.monitor!(w,0)
+    assert.deepEqual(s.situation.nodes,{settlement:'field',partner:'mine'})
+    w.checks['depot:made']=2;w.now++;charter.monitor!(w,1)
+    assert.deepEqual(s.situation.nodes,{settlement:'field',partner:'mine'})
+  })
+})
+
 test('a nominal rescue berth is not capacity if isolated or reserved; a transient outage is retained',()=>{
   const w=create('shelter',{family,seed})
   withSystem(x(w).system,()=>{
@@ -83,6 +115,10 @@ test('a nominal rescue berth is not capacity if isolated or reserved; a transien
       {drawing:'escape',payloadKg:2000,modules:['cabin','port','relay','rcs','battery']})
     due(w);assert.equal(refuge(w,site),false)
     connect(w,site.id,ship.id);due(w);assert.ok(refuge(w,site))
+    const cabin=ship.flight.plant!
+    cabin.bus.coolant=false;assert.equal(refuge(w,site),false)
+    cabin.bus.coolant=true;cabin.cabinK=323;assert.equal(refuge(w,site),false)
+    cabin.cabinK=294;assert.ok(refuge(w,site))
     reserve(w,ship,'food',35,401*DAY,'solo');assert.equal(refuge(w,site),false)
     x(w).situation.nodes={settlement:'field',partner:'port'}
     w.now=400*DAY;charter.monitor!(w,0)

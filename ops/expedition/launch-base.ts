@@ -13,7 +13,7 @@ import { record, x, type Desk } from './core.ts'
 import { charge } from './finance.ts'
 import { chosenSite } from './survey.ts'
 import { move } from './workforce.ts'
-import { busy } from './yard.ts'
+import { busy, identityTaken } from './yard.ts'
 
 export const starter:Amounts={module:18,equipment:4,parts:4}
 export const facility=['habitat','radio','port','pump','robot','warehouse','workshop','assembler','lab','drill','refinery','reactor','battery','radiator','tracking','robot']
@@ -56,7 +56,7 @@ export const deployTool=tool('deploy_facility','Land at a justified survey choic
   z.strictObject({asset:name,site:name,unload:manifest,crew:passengers.optional()}),['infrastructure','fleet'],(w,_,p)=>{
     const a=asset(w,p.asset),state=x(w).launch,crew=p.crew??[],load=p.unload
     if(!powered(w,a)||a.power.charge<=startupWh||state.deploying[a.id]||state.inspections[a.id])fail('DEPLOY','Require idle powered lander, open feed, radio, payload, port and over 120 Wh')
-    if(Object.hasOwn(w.assets,p.site)||busy(w,p.site)||Object.values(state.deploying).some(d=>d.site===p.site))fail('REGISTRY','Installation name unavailable')
+    if(identityTaken(w,p.site))fail('REGISTRY','Installation name unavailable')
     const {lat,lon}=position(w,a),f=a.flight
     if(!chosenSite(w,f.body,lat,lon))fail('SURVEY','Require prior measurements and justified choice near landing')
     if(!clear(w,a))fail('CLEARANCE','Keep 100 m clear of existing installations')

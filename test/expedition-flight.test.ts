@@ -49,6 +49,50 @@ test('powered loaded insertion stages under feedback and withholds false orbit c
   })
 })
 
+test('a course that outlives its grant leaves the armed stand and ignition intact',()=>{
+  const w=create('lease',{family:'sandbox',seed:42})
+  withSystem(x(w).system,()=>{
+    const a=pad(w),starts=a.flight.plant!.startsLeft[0]
+    issue(w,defaultAccess(w),'delegate',{role:'solo',until:w.now+5,reason:'End of shift'})
+    const who=defaultAccess(w)
+    assert.throws(()=>dispatch(w,a,{mode:'orbit',seconds:6},who),/full course interval/)
+    assert.equal(x(w).launch.slot?.phase,'armed')
+    assert.ok(a.links.includes('home'))
+    assert.equal(a.flight.plant!.startsLeft[0],starts)
+    assert.equal(x(w).flight.tests[a.id],undefined)
+    dispatch(w,a,{mode:'orbit',seconds:5},who)
+    assert.equal(a.flight.plant!.startsLeft[0],starts-1)
+  })
+})
+
+test('a restricted fuel line cannot spend the course reserve when the pilot throttles down',()=>{
+  const w=create('reserve',{family:'sandbox',seed:42})
+  withSystem(x(w).system,()=>{
+    const a=existing(w,{id:'hopper',body:'lune',altitude:0,inventory:{fuel:300}},
+      {drawing:'hopper',replace:['fuel'],lines:[{id:'feed',service:'fuel',from:'tank:0:0',to:'engine:0:0',rate:1}]})
+    dispatch(w,a,{mode:'orbit',reserveKg:299.9})
+    elapse(w,1)
+    const proof=x(w).flight.history[0]
+    assert.ok(!proof.ok&&proof.dv>0)
+    assert.ok(Math.abs(a.flight.stages[0].fuel-299.9)<1e-6)
+    assert.equal(a.flight.controls.throttle,0)
+  })
+})
+
+test('a requested split cannot send the course reserve away with the booster',()=>{
+  const w=create('staged-reserve',{family:'sandbox',seed:42})
+  withSystem(x(w).system,()=>{
+    const a=pad(w,true)
+    dispatch(w,a,{mode:'orbit',reserveKg:6100,separateAt:.01})
+    elapse(w,1)
+    const proof=x(w).flight.history[0]
+    assert.ok(!proof.ok&&proof.dv>=.01)
+    assert.match(proof.reason,/reserve/)
+    assert.equal(a.flight.stages.length,2)
+    assert.equal(a.flight.controls.throttle,0)
+  })
+})
+
 test('a thrust-limited departure spends fuel on the stand; a superseded write proves no feedback',()=>{
   const w=create('limits',{family:'sandbox',seed:42})
   withSystem(x(w).system,()=>{

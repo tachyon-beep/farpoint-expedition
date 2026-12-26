@@ -440,7 +440,7 @@ function travel(w:World,d:Domain,seconds:number,log:Notice[]) {
   const usable=burning(f)?Math.min(startFuel,free(ledger,a,'fuel')):0
   if(usable<=1e-8) f.controls.throttle=0
   const fired=burning(f),held=fired?startFuel-usable:0
-  const startDv=f.expended
+  const startDv=f.expended,ionWatts=f.precision!.ionWatts
   let poweredSeconds=0
   if(fired) {
     // Isolate committed propellant without removing its gravitational mass.
@@ -507,7 +507,14 @@ function travel(w:World,d:Domain,seconds:number,log:Notice[]) {
       ignition(w,a,fuel,poweredSeconds,!w.physics.firing[a.id])
     }
   }
-  if(f.expended>startDv) stat(w,'deltaV',f.expended-startDv)
+  const delivered=f.expended-startDv
+  if(delivered>0){
+    stat(w,'deltaV',delivered)
+    // Chemical and electric actuators are mutually exclusive. A drive may
+    // have cut out by this endpoint, so attribute the elapsed interval.
+    if(w.x&&ionWatts)profile().electricInterval(w,a.id,ionWatts,seconds)
+    if(w.x&&fired&&rig.upgrade?.thrust===1.05)profile().research.propulsion(w,a.id,delivered)
+  }
   w.physics.firing[a.id]=burning(f)
   for(const {ship,rate} of service) if(rate.discharge || rate.trips) battery(w,ship,rate.discharge,rate.trips)
   f.t=end

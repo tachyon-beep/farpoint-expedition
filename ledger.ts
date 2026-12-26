@@ -52,8 +52,9 @@ export class Ledger {
   }
 
   list(limit = 200) {
-    return this.db.prepare(`SELECT id,name,revision,outcome,score,t,actor,parent,parent_revision FROM flights f
-      WHERE revision=(SELECT max(revision) FROM flights WHERE id=f.id) ORDER BY rowid DESC LIMIT ?`).all(limit)
+    return this.db.prepare(`SELECT f.id,f.name,f.revision,f.outcome,f.score,f.t,f.actor,initial.parent,initial.parent_revision
+      FROM flights f JOIN flights initial ON initial.id=f.id AND initial.revision=0
+      WHERE f.revision=(SELECT max(revision) FROM flights WHERE id=f.id) ORDER BY f.rowid DESC LIMIT ?`).all(limit)
   }
 
   log(id: string, limit = 200, before = Number.MAX_SAFE_INTEGER) {
@@ -89,14 +90,15 @@ export class Ledger {
 
   reserve(scenario: string, seed: number, attempts: number, previews: number, frontier = false) {
     if (scenario === 'darkstar' && previews) throw new Error('Blind trials require zero previews')
-    this.db.exec('BEGIN IMMEDIATE')
+    // A single reservation may also belong to a larger benchmark publication.
+    this.db.exec('SAVEPOINT reserve_trial')
     try {
       const { id } = this.create({ scenario, seed, assists: false, frontier }, 'evaluator')
       this.db.prepare('INSERT INTO trials VALUES (?,?,?,?,?)').run(id, attempts, previews, attempts, previews)
-      this.db.exec('COMMIT')
+      this.db.exec('RELEASE reserve_trial')
       return id
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.db.exec('ROLLBACK TO reserve_trial; RELEASE reserve_trial')
       throw error
     }
   }

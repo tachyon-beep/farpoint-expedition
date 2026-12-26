@@ -63,7 +63,7 @@ function view(w: World, role: Role | 'operator') {
     if (who) for (;;) {
       const p = readTool(w, who, 'query_team', { section, offset: rows.length, limit: 100 })
       rows.push(...p.items as Data[])
-      if (!p.more) break
+      if (p.next === null) break
     }
     return rows
   }

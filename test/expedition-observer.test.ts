@@ -103,6 +103,22 @@ test('pin every read to its original desk and commit; reject stale capabilities,
   assert.deepEqual(store.get(w.id), before); assert.deepEqual(store.replay(w.id), replay)
 })
 
+test('desk decisions cross a page boundary without exposing restricted entries or future revisions', async t => {
+  const ledger = new Ledger(':memory:'); t.after(() => ledger.db.close())
+  const store = new ExpeditionStore(ledger)
+  const w = store.create({ family: 'sandbox', seed: 7, roles: ['director', 'fleet'] })
+  const who = defaultAccess(w, 'director')
+  for (let i = 0; i < 102; i++) {
+    store.submit(w.id, who, { revision: i, key: `decision${i}`, tool: 'record_knowledge',
+      args: { kind: 'decision', subject: 'Shift', text: `Dispatch ${i}`, confidence: 1, visibility: i === 100 ? 'role' : 'team' } })
+  }
+  const desk = await open(t, store, w.id, 'fleet')
+  const previous = await read<View>(`${desk}view?revision=101`)
+  const current = await read<View>(`${desk}view?revision=102`)
+  assert.equal(previous.decisions.at(-1)!.text, 'Dispatch 99')
+  assert.deepEqual(current.decisions.slice(99).map(d => d.text), ['Dispatch 99', 'Dispatch 101'])
+})
+
 test('a low-reserve watch links both the incoming load and reported source condition, never inventory in transit', async t => {
   const ledger = new Ledger(':memory:'); t.after(() => ledger.db.close())
   const store = new ExpeditionStore(ledger), w = store.create({ family: 'broken-supply-chain', seed: 42 })
@@ -115,6 +131,17 @@ test('a low-reserve watch links both the incoming load and reported source condi
   const camp = view.assets.find(a => a.id === alert.asset)!
   assert.equal(camp.free.fuel, 0); assert.equal(camp.inventory.fuel, 0)
   assert(view.assets.find(a => a.id === car.source)?.condition.port !== undefined)
+  const truth = await open(t, store, w.id, 'operator')
+  const url = `${truth}incident?revision=2&asset=camp`
+  const incident = await read<Investigation>(url)
+  const watch = incident.timeline.find(e => e.tag === 'watch_alert')!
+  const link = watch.links.find(l => l.relation === 'measured')!
+  assert.equal(link.key, `R${alert.evidence}`)
+  const [sample] = (await read<Investigation>(`${url}&key=${link.key}`)).timeline
+  assert.equal(sample.tag, 'telemetry')
+  assert.equal(sample.asset, 'camp')
+  assert.equal(sample.measuredAt, watch.data.measuredAt)
+  assert(sample.dependents!.some(l => l.key === watch.key))
   const older = await read<View>(`${desk}view?revision=1`)
   assert.deepEqual(older.supply!.journeys, [])
 })

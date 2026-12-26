@@ -1,0 +1,39 @@
+name: Check Farpoint
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.24.0'
+          cache: npm
+      - name: Build the source distribution
+        run: |
+          npm run bundle
+          (cd dist && sha256sum -c *.sha256)
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+      - name: Install, typecheck and test the extracted source
+        working-directory: ${{ runner.temp }}/farpoint-flight
+        run: |
+          npm ci
+          npm run check
+          npm test
+      - name: Retain the tested bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: farpoint-flight-source
+          path: dist/
+          if-no-files-found: error

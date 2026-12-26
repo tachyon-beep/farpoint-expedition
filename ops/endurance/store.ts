@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Ledger } from '../../ledger.ts'
 import { Rejection } from '../model.ts'
-import { fail, optionsSchema, versions, type Access, type Data, type Event, type Options, type Request, type World } from './core.ts'
+import { fail, optionsSchema, originalVersions, versions, type Access, type Data, type Event, type Options, type Request, type World } from './core.ts'
 import { apply, authority, create, idle, readTool, report } from './engine.ts'
 import { appendEvents, campaignSQL, checkEvidence, historyTables, page, type HistoryOptions } from './history.ts'
 export { historySchema } from './history.ts'
@@ -39,7 +39,7 @@ interface Profile<O> {
   restore?:(w:World)=>void
   released?:(db:DatabaseSync,id:string)=>boolean
 }
-interface Header {id:string;versions:string;options:string;epoch:number;horizon:number;revision:number;spent:number;sealed:number;cursorKey:string}
+interface Header {id:string;versions:World['versions'];options:string;epoch:number;horizon:number;revision:number;spent:number;sealed:number;cursorKey:string}
 interface Checkpoint {revision:number;cause:string;time:number;spent:number;root:string;stateHash:string;eventHash:string}
 interface RecordVersion {kind:string;entity:string;position:number;due:number|null;body:string}
 type Records=Map<string,RecordVersion>
@@ -135,10 +135,17 @@ function changes(before:Records,after:Records):Delta {
   }
   return {insert,close}
 }
-function compatible(raw:string,expected:World['versions']) {
+function compatible(actual:unknown,expected:World['versions']) {
+  if(!isDeepStrictEqual(actual,expected)) fail('VERSION',`Unsupported ${expected.world==='endurance/1'?'Endurance':'Expedition'} versions: ${JSON.stringify(actual)}`)
+  return expected
+}
+function manifest(raw:string,current:World['versions']) {
   let actual:unknown
-  try {actual=JSON.parse(raw)} catch(e){if(!(e instanceof SyntaxError)) throw e}
-  if(!isDeepStrictEqual(actual,expected)) fail('VERSION',`Unsupported ${expected.world==='endurance/1'?'Endurance':'Expedition'} versions: ${raw}`)
+  try {actual=JSON.parse(raw)} catch(e){if(!(e instanceof SyntaxError))throw e}
+  // Only a world header selects a protocol. Every checkpoint must then
+  // match that header exactly; never silently upgrade an ongoing mission.
+  if(current.world==='endurance/1'&&isDeepStrictEqual(actual,originalVersions))return originalVersions
+  return compatible(actual,current)
 }
 function continuation(w:World,who:Access,q:Request) {
   return q.tool==='advance_to_decision'&&w.pending!==undefined&&q.args.continuation===w.pending.token&&Object.keys(q.args).length===1&&
@@ -190,10 +197,9 @@ export abstract class ProfileStore<O> {
   private header(id:string) {
     if(!this.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='endurance_worlds'").get())
       fail('UNKNOWN_CAMPAIGN','Unknown campaign')
-    const row=this.prepare('SELECT * FROM endurance_worlds WHERE id=?').get(id) as unknown as Header|undefined
+    const row=this.prepare('SELECT * FROM endurance_worlds WHERE id=?').get(id) as unknown as (Omit<Header,'versions'>&{versions:string})|undefined
     if(!row) fail('UNKNOWN_CAMPAIGN','Unknown campaign')
-    compatible(row.versions,this.profile.versions)
-    return row
+    return {...row,versions:manifest(row.versions,this.profile.versions)}
   }
   private checkpoint(id:string,revision:number) {
     const row=this.prepare('SELECT * FROM endurance_checkpoints WHERE id=? AND revision=?').get(id,revision) as unknown as Checkpoint|undefined
@@ -204,12 +210,12 @@ export abstract class ProfileStore<O> {
     this.transaction(false,()=>{
       const head=this.header(id)
       if(this.profile.restore) this.load(head)
-      else compatible(JSON.stringify(JSON.parse(this.checkpoint(id,head.revision).root).versions),this.profile.versions)
+      else compatible(JSON.parse(this.checkpoint(id,head.revision).root).versions,head.versions)
     })
   }
   private load(head:Header,revision=head.revision,retain=false):State {
     const cp=this.checkpoint(head.id,revision),root=decode(cp.root),records:Records=new Map()
-    compatible(JSON.stringify(root.versions),this.profile.versions)
+    compatible(root.versions,head.versions)
     const current=head.revision===revision
     const rows=this.prepare(`SELECT kind,entity,position,due,body FROM endurance_records WHERE id=? AND ${current?'untilRevision IS NULL':
       'revision<=? AND (untilRevision IS NULL OR untilRevision>?)'} ORDER BY kind,position`)
@@ -240,7 +246,7 @@ export abstract class ProfileStore<O> {
   create(options:O) {
     const body=JSON.stringify(this.profile.options.parse(options))
     const w=this.profile.create(randomBytes(16).toString('hex'),JSON.parse(body)),image=snapshot(w)
-    compatible(JSON.stringify(w.versions),this.profile.versions)
+    compatible(w.versions,this.profile.versions)
     return this.transaction(true,()=>{
       // Only allocation may install a schema. Even looking up an unknown ID
       // on a pre-profile ledger must not create or migrate a single table.
@@ -375,7 +381,7 @@ export abstract class ProfileStore<O> {
       const records=this.prepare('SELECT kind,entity,revision,untilRevision,position,due,body FROM endurance_records WHERE id=? ORDER BY revision,kind,position').all(id)
       const requests=this.prepare('SELECT * FROM endurance_requests WHERE id=? ORDER BY entry').all(id) as unknown as Entry[]
       const events=this.prepare('SELECT event FROM endurance_events WHERE id=? ORDER BY ordinal').all(id).map(r=>JSON.parse(String(r.event)) as Event)
-      return {id,versions:JSON.parse(h.versions),options:JSON.parse(h.options),epoch:h.epoch,horizon:h.horizon,revision:h.revision,
+      return {id,versions:h.versions,options:JSON.parse(h.options),epoch:h.epoch,horizon:h.horizon,revision:h.revision,
         attempts:h.spent,sealed:!!h.sealed,checkpoints,records,events,requests:requests.map(r=>({...r,payload:JSON.parse(r.payload),disposition:JSON.parse(r.disposition)}))}
     })
   }
@@ -390,11 +396,20 @@ export abstract class ProfileStore<O> {
       if(initial&&hashState(start.root,initial.records)!==start.stateHash)
         return {matched:false,revision:fromRevision,divergence:'stored state'}
       const w=initial?.w??this.profile.create(id,JSON.parse(h.options))
+      if(!initial)w.versions=h.versions
       let previous:Records=new Map()
       const inserts=this.prepare('SELECT kind,entity,position,due,body FROM endurance_records WHERE id=? AND revision=?')
       const closes=this.prepare('SELECT kind,entity FROM endurance_records WHERE id=? AND untilRevision=?')
+      // The pin index controls both raw visibility and citation eligibility.
+      // Check it against the append-only world list, including the saved prefix.
+      const pins=this.prepare('SELECT revision,seq FROM endurance_pins WHERE id=? ORDER BY revision').iterate(id)
+      const expectedPins=new Set<number>()
+      let pin=pins.next(),archived=0,examined=0
       if(initial) {w.spent=start.spent;w.sealed=false}
-      const diverged=(divergence:string,event?:number):Replay=>({matched:false,revision:w.revision,divergence,event})
+      const diverged=(divergence:string,event?:number):Replay=>{
+        if(!pin.done) pins.return?.()
+        return {matched:false,revision:w.revision,divergence,event}
+      }
       if(w.epoch!==h.epoch||w.horizon!==h.horizon) return diverged('manifest')
       const check=(cause:string,restored=false):Replay|undefined=>{
         const cp=this.checkpoint(id,w.revision)
@@ -412,15 +427,28 @@ export abstract class ProfileStore<O> {
           if(removed.some(r=>!closing.has(`${r.kind}/${r.entity}`))) return diverged('record interval')
         }
         previous=image.records
+        while(examined<w.pinned.length) expectedPins.add(w.pinned[examined++])
+        while(!pin.done&&Number(pin.value.revision)<=w.revision) {
+          if(!expectedPins.has(Number(pin.value.seq))) return diverged('pin')
+          archived++;pin=pins.next()
+        }
+        if(archived!==expectedPins.size) return diverged('pin')
+        // A restored checkpoint has drained its outbox. Its event hash still
+        // covers the bodies, but not the independent lookup columns.
+        const count=restored?Number(this.prepare('SELECT count(*) AS n FROM endurance_events WHERE id=? AND revision=?').get(id,w.revision)!.n):image.events.length
         const rows=this.prepare('SELECT ordinal,private,seq,tag,time,event FROM endurance_events WHERE id=? AND revision=? ORDER BY ordinal').iterate(id,w.revision)
         const hash=createHash('sha256');let n=0
         for(const row of rows) {
-          const event=w.events[n]
-          if(!restored&&(image.events[n]!==row.event||row.ordinal!==w.seq+w.privateSeq-image.events.length+n+1||
-              row.private!==+!!event.private||row.seq!==event.seq||row.tag!==event.tag||row.time!==event.time)) return diverged('event',n+1)
+          let event=w.events[n]
+          if(restored) {
+            try {event=JSON.parse(String(row.event))}
+            catch(e) {if(!(e instanceof SyntaxError)) throw e;return diverged('event',n+1)}
+          }
+          if(!event||!restored&&image.events[n]!==row.event||row.ordinal!==w.seq+w.privateSeq-count+n+1||
+              row.private!==+!!event.private||row.seq!==event.seq||row.tag!==event.tag||row.time!==event.time) return diverged('event',n+1)
           hash.update(String(row.event)).update('\n');n++
         }
-        if(!restored&&n!==image.events.length||cp.eventHash!==hash.digest('hex')) return diverged('event',n+1)
+        if(n!==count||cp.eventHash!==hash.digest('hex')) return diverged('event',n+1)
         w.events.length=0
       }
       let mismatch=check(initial?start.cause:'genesis',!!initial)
@@ -441,6 +469,7 @@ export abstract class ProfileStore<O> {
         idle(w);w.revision=next
         if((mismatch=check('idle'))) return mismatch
       }
+      if(!pin.done) return diverged('pin')
       if(w.revision!==h.revision||w.spent!==h.spent) return diverged('head')
       const final=this.load(h,undefined,true)
       const last=this.checkpoint(id,h.revision)

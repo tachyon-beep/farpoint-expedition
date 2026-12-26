@@ -6,7 +6,7 @@ import { apply, elapse, readTool } from '../ops/endurance/engine.ts'
 import { due as dispatch } from '../ops/endurance/industry.ts'
 import { genesis } from '../ops/endurance/radio.ts'
 import { degrade } from '../ops/endurance/reliability.ts'
-import { addAsset, connect, defaultAccess, facilityModules } from '../ops/endurance/world.ts'
+import { addAsset, connect, defaultAccess, disconnect, facilityModules } from '../ops/endurance/world.ts'
 import { x, type Desk } from '../ops/expedition/core.ts'
 import { available } from '../ops/expedition/finance.ts'
 import { create, withSystem } from '../ops/expedition/profile.ts'
@@ -18,7 +18,7 @@ import { existing, ready } from '../ops/expedition/yard.ts'
 import { elevation, groundVelocity } from '../sim/environment.ts'
 import { mass } from '../sim/flight.ts'
 import { DEG, sub } from '../sim/math.ts'
-import { ephemeris } from '../sim/orbit.ts'
+import { bodies, ephemeris } from '../sim/orbit.ts'
 import { engineFactor } from '../sim/rig.ts'
 
 function desk(w:World):Desk{
@@ -119,6 +119,27 @@ test('one powered lab, an interrupted calorimeter and permanent material, worker
   assert.throws(()=>d.issue('accept_technology',{claim:'loop'}),/independent/)
 })
 
+test('an installed improvement needs its own field result downlinked before it qualifies',()=>{
+  const w=laboratory(true),d=desk(w),asset='bench'
+  claim(d,'habitation','loop')
+  trial(d,'loop');trial(d,'loop')
+  d.issue('accept_technology',{claim:'loop'})
+  d.issue('produce_technology',{asset,path:'habitation',process:'loop'})
+  elapse(w,7800)
+  const [build]=d.query('technology_records',{section:'results',asset}).items as Receipt[]
+  const start=w.now
+  d.issue('use_technology',{asset,serial:build.serial,operation:'commission'})
+  w.blackout=[[start+60,start+20000]]
+  d.wait(start+16000)
+  assert.equal(waterFactor(w,asset),.8)
+  assert.ok(x(w).research.units[build.serial!].effect>=.01)
+  assert.equal(operational(w,asset),false)
+  d.wait(start+21000)
+  const effect=x(w).research.receipts.find(t=>t.op==='effect'&&t.serial===build.serial)!
+  assert.ok(effect.receivedAt>effect.end)
+  assert.equal(operational(w,asset),true)
+})
+
 test('field deployment and a late negative downlink: no unlock or suspension by physical truth alone',()=>{
   const w=laboratory(true),d=desk(w),r=x(w).research
   develop(d,'bench')
@@ -188,7 +209,7 @@ test('endurance and restart evidence follows a retained motor; a refit consumes 
   assert.ok(run.reading!.diagnostics.fullScaleN>112000)
   d.issue('accept_technology',{claim:'throat'})
   const a=withSystem(x(w).system,()=>{
-    const a=existing(w,{id:'tug',body:'haven',altitude:0,ground:true},{drawing:'tender',ignitions:30})
+    const a=existing(w,{id:'tug',body:'haven',altitude:0,ground:true,inventory:{electric:2}},{drawing:'tender',ignitions:30})
     connect(w,'home',a.id);genesis(w);return a
   })
   const initial=mass(a.flight),prior=engineFactor(a.flight)
@@ -198,6 +219,23 @@ test('endurance and restart evidence follows a retained motor; a refit consumes 
   assert.ok(Math.abs(engineFactor(a.flight)/prior-1.05)<1e-6);assert.equal(ready(w,a.id),false)
   d.issue('test_vehicle',{yard:'home',ship:a.id});elapse(w,901)
   assert.ok(ready(w,a.id));assert.ok(audit(w).balanced)
+  // Isolate the flight test from the launch profile. Only the improved
+  // chemical motor may earn field credit, never the auxiliary drive.
+  const f=a.flight,unit=x(w).research.units[serial]
+  withSystem(x(w).system,()=>{
+    disconnect(w,'home',a.id)
+    const b=bodies.haven,r=b.radius+20000
+    f.status='flying';f.r=[r,0,0];f.v=[0,Math.sqrt(b.mu/r),0]
+    f.plant!.settled=120
+  })
+  const drive=(action:Data)=>d.issue('flight_command',{asset:a.id,action})
+  const beforeIon=f.expended
+  drive({op:'ion',watts:500});elapse(w,10);drive({op:'cut'})
+  assert.ok(f.expended>beforeIon);assert.equal(unit.effect,0)
+  const beforeMain=f.expended
+  drive({op:'control',throttle:.5});elapse(w,1);drive({op:'cut'})
+  assert.ok(unit.effect>.01)
+  assert.ok(Math.abs(unit.effect-(f.expended-beforeMain)*.05/1.05)<1e-9)
 })
 
 test('a local fuel lot requires measured source, extraction, two distinct cores and refinery compatibility',()=>{
@@ -258,12 +296,14 @@ test('a delivered pressure profile and actual atmospheric descent drive the pair
   })
   d.issue('observe_target',{asset:'entry',body,method:'profile'})
   d.issue('fly_course',{asset:'entry',mode:'land',body,lat:0,lon,mu:4e11})
+  claim(d,'entry','late',{body})
   w.assets.entry.ground=false
   elapse(w,600)
   const flight=(d.query('query_courses',{asset:'entry'}).items as Data[])[0]
   const profile=(d.query('survey_records',{body,method:'profile'}).items as Observation[])[0]
   assert.ok(flight?.ok&&Number(flight.peakHeat)>0,JSON.stringify(flight))
   const p={observations:[profile.id],flight:flight.id}
+  assert.throws(()=>d.issue('trial_technology',{asset:'home',claim:'late',...p}),/after registration/)
   assert.throws(()=>d.issue('trial_technology',{asset:'bench',claim:'array',...p}),/registered evidence/)
   const [test]=trial(d,'foil',p)
   assert.equal(test.outcome,'supported');assert.equal(test.flight,flight.id)

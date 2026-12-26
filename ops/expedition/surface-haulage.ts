@@ -5,7 +5,7 @@ import { service } from '../endurance/industry.ts'
 import { battery, duty, factor } from '../endurance/reliability.ts'
 import { interlock, scope } from './bridge.ts'
 import { record, x } from './core.ts'
-import { available, charge, transfer } from './finance.ts'
+import { available, charge } from './finance.ts'
 import { freeRobots, release, reserveRobot, staffed } from './labor.ts'
 
 // Contracted surface tramways, not flying spacecraft. An exclusive car per
@@ -45,8 +45,7 @@ export function funds(w:World){
 }
 export function spend(w:World,n:number,reason:string,kind:'freight'|'maintenance'|'fee'='freight'){
   if(n>funds(w))fail('FUND','Insufficient unrestricted treasury or service appropriation')
-  if(x(w).finance.executing)charge(w,n,reason)
-  else transfer(w,'agency','freight',n,kind,reason)
+  charge(w,n,reason,'freight',kind)
   x(w).network.spent+=n
 }
 export function stock(w:World,c:Corridor){

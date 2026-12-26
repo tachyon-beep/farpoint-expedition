@@ -1,7 +1,9 @@
 import { z } from 'zod'
+import { portPair } from '../../sim/assembly.ts'
+import { makeBerth } from '../../sim/berth.ts'
 import { groundVelocity, spin } from '../../sim/environment.ts'
-import { engines, mass } from '../../sim/flight.ts'
-import { consumeFuel, feedMass, loadTree, refresh, syncTanks } from '../../sim/hardware.ts'
+import { createFlight, engines, mass } from '../../sim/flight.ts'
+import { feedMass, loadTree, refresh, resolveDepletion, syncTanks, withdrawFuel } from '../../sim/hardware.ts'
 import { G0, norm, sub } from '../../sim/math.ts'
 import { bodies } from '../../sim/orbit.ts'
 import { ignition } from '../../sim/plant.ts'
@@ -16,10 +18,12 @@ import { battery, degrade, factor, ignition as wear, transferPart } from '../end
 import { addAsset, connect, disconnect } from '../endurance/world.ts'
 import { withdraw } from './automation.ts'
 import { record, x, type Challenge, type Desk } from './core.ts'
+import { fit } from './drawing.ts'
 import { draw, drawing, install, installed, serviceable, type Draft, type Drawing } from './engineering.ts'
 import { available, charge } from './finance.ts'
 import { deficit, release, reserveWorkshop, staffed } from './labor.ts'
 import { pad, separated } from './launch.ts'
+import { canonical } from './launch-berth.ts'
 import { retire, transplant } from './research.ts'
 
 // Hardware identity is independent of the assembly, mount and current drawing.
@@ -46,6 +50,12 @@ interface Yard {
 export function init():Yard {return {hardware:{},hulls:{},jobs:{},active:[],claimed:{}}}
 export function origin(w:World,id:string){return x(w).yard.hulls[id]?.origin==='agency'}
 export function busy(w:World,id:string){return !!x(w).yard.claimed[id]}
+export function identityTaken(w:World,id:string){
+  if(Object.hasOwn(w.assets,id)||busy(w,id))return true
+  const pending=x(w).launch.deploying
+  for(const ship in pending)if(pending[ship].site===id)return true
+  return false
+}
 export function ready(w:World,id:string){
   const a=w.assets[id],h=x(w).yard.hulls[id]
   return !!a&&a.status==='operational'&&!busy(w,id)&&(!h||h.accepted!==undefined)
@@ -203,12 +213,20 @@ function close(w:World,j:Job,cancelled=false){
   j.rate=0;j.stop=cancelled?'cancelled':'complete'
   emit(w,j.yard,'yard_closed',status(j))
 }
+function orbitalFit(y:Asset,d:Drawing){
+  // Evaluate the drawing's actual service circuits before allocating hardware.
+  const f=createFlight(d.design)
+  makeBerth(f)
+  fit(f,d,Object.fromEntries(d.parts.map(c=>[c.id,c.id])))
+  return !!portPair(y.flight,f)
+}
 function stageRun(w:World,y:Asset,ships:string[],d:Drawing){
   if(!berth(w,y))fail('FACILITY','Require powered assembler, storage, pump and open service berth')
+  if(y.flight.status==='flying'&&!orbitalFit(y,d))fail('PORT','Orbital assembly requires compatible exposed powered ports')
   const state=x(w)
   if(state.yard.active.filter(k=>state.yard.jobs[k].yard===y.id&&state.yard.jobs[k].batch).length>=modules(y,'assembler'))
     fail('BUSY','All assembly lines occupied')
-  if(new Set(ships).size!==ships.length||ships.some(id=>w.assets[id]||busy(w,id)||Object.values(state.launch.deploying).some(d=>d.site===id)))
+  if(new Set(ships).size!==ships.length||ships.some(id=>identityTaken(w,id)))
     fail('REGISTRY','Reserve distinct unused hull identities')
   const q=quote(d),count=ships.length,all:Amounts={...q.materials,...q.load}
   for(const r in all)if(free(w,y,r)+1e-9<all[r]*count)fail('STOCK',`Need ${all[r]*count} free ${r} at yard`)
@@ -250,10 +268,13 @@ function staticTest(w:World,j:Job,a:Asset){
       const motor=engines[s.engine],rated=motor.thrust*s.engines
       thrustN=rated*engineFactor(f)*factor(w,a,'engine');fuelKg=1
       const seconds=fuelKg*motor.isp*G0/thrustN,rig=f.rig!
-      s.fuel-=fuelKg;consumeFuel(f,fuelKg);sync(w,a);battery(w,a,.25*s.engines)
+      s.fuel-=fuelKg
+      const depleted=withdrawFuel(f,fuelKg)
+      sync(w,a);battery(w,a,.25*s.engines)
       wear(w,a,fuelKg,seconds,true)
       loadTree(f,properties(f,true),{q:rig.q,axis:f.axis,omega:rig.omega,tracking:false,saturated:false,alpha:[0,0,0]},
         seconds,0,thrustN,[0,0,1],0,0)
+      if(depleted)resolveDepletion(f)
       if(thrustN<.9*rated||!factor(w,a,'engine')||p.computerK>=348||p.faults.leak||rig.parts.some(p=>p.failed))
         reason='loaded rating not met'
     }
@@ -279,6 +300,7 @@ function assemble(w:World,j:Job,y:Asset){
   // The remaining stock mixture is embodied in the structure, not loose stock.
   delete y.stock.batches[unit]
   connect(w,y.id,a.id)
+  if(f.status==='flying')canonical(w,y)
   staticTest(w,j,a)
   delete x(w).yard.claimed[ship]
   stat(w,'fabricatedKg',d.dryKg)
@@ -437,6 +459,11 @@ export function due(w:World){
       abort(w,j);changed=true;continue
     }
     if(j.remaining>EPS){i++;continue}
+    // A competing line or visiting craft can take the last compatible port
+    // during construction. Keep the finished unit in its cradle until release.
+    if(j.batch&&y.flight.status==='flying'&&!orbitalFit(y,drawing(w,j.batch.drawing,j.batch.revision))){
+      j.rate=0;j.stop='compatible orbital berth';i++;continue
+    }
     changed=true
     const a=w.assets[j.ships[0]]
     if(j.action==='build')assemble(w,j,y)

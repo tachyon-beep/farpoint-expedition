@@ -120,7 +120,8 @@ export function properties(f: Flight, solo = false): Shape {
     inertia[2] += m*(.5*p.radius**2 + x*x + y*y)
     products[0] -= m*y*z; products[1] -= m*z*x; products[2] -= m*x*y
     if (p.failed) continue
-    const weight = p.kind === 'wing' ? 8 : p.radius * p.height
+    const extension = p.kind === 'wing' ? mount?.joint?.position ?? 1 : 0
+    const weight = p.kind === 'wing' ? 8*extension : p.radius * p.height
     area += weight
     pressure[0] += weight*x; pressure[1] += weight*y; pressure[2] += weight*z
     if (p.kind === 'engine' && p.stage === active) {
@@ -128,7 +129,7 @@ export function properties(f: Flight, solo = false): Shape {
       live++
       const fraction = mount ? mount.flow / rig.hull!.flow : 1
       thrust[0] += x*fraction; thrust[1] += y*fraction; thrust[2] += z*fraction
-    } else if (p.kind === 'wing') wings+=mount?.joint?.position??1
+    } else if (p.kind === 'wing') wings += extension
     else if (p.kind === 'brace' && !p.id.startsWith('hub:')) braces++
     else if (p.kind === 'radiator') radiators++
     else if (p.kind === 'wheel' && (!mount || mount.linked && mount.powered)) wheels++

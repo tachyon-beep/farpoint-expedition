@@ -4,7 +4,7 @@ import { DAY, type Data, type World } from '../ops/endurance/core.ts'
 import { quantity } from '../ops/endurance/custody.ts'
 import { apply, elapse, readTool } from '../ops/endurance/engine.ts'
 import { defaultAccess } from '../ops/endurance/world.ts'
-import { commissioned, hundredthFlight, proof, report } from '../ops/expedition/cadence.ts'
+import { commissioned, hundredthFlight, proof, renewed, report } from '../ops/expedition/cadence.ts'
 import { x } from '../ops/expedition/core.ts'
 import { create, withSystem } from '../ops/expedition/profile.ts'
 
@@ -12,9 +12,10 @@ const asset='courier',from='glacier',to='quarry',until=365*DAY+1
 function command(w:World,tool:string,args:Data){
   return apply(w,defaultAccess(w),{revision:w.revision,key:`request${w.revision}`,tool,args})
 }
-function schedule(w:World,legs:number,finalService=true){
-  command(w,'authorize_route',{asset,from,route:to,policy:'shuttle1',until,trials:3,attempts:3,dispatches:128,
-    minKg:10,maxKg:12,maxWind:0,maxError:1,minHealth:.7,minReserve:10})
+const authority={asset,from,route:to,policy:'shuttle1',until,trials:3,attempts:3,dispatches:128,
+  minKg:10,maxKg:12,maxWind:0,maxError:1,minHealth:.7,minReserve:10}
+function schedule(w:World,legs:number,finalService=true,expiry=until){
+  command(w,'authorize_route',{...authority,until:expiry})
   command(w,'schedule_exchange',{asset,from,to,until,legs,period:DAY/4,lotKg:10,fuelKg:300,finalService})
 }
 
@@ -50,6 +51,24 @@ test('only a fresh, fully accepted production flight fits an exchange window; re
   assert.deepEqual(report(w).registered,{performed:1,serviced:1})
   logs.pop();r.serial='other-hull'
   assert.deepEqual(report(w).registered,{performed:0,serviced:0})
+})
+
+test('only uninterrupted renewal across turnover counts, even if a lapsed service requalifies and renews again',()=>{
+  const w=create('renewal',{family:'hundredth-flight',seed:42}),turnover=14*3600,expiry=16*3600
+  schedule(w,8,true,expiry)
+  elapse(w,turnover)
+  command(w,'handover',{successor:'relief',reason:'Pass the qualified shuttle to the next desk'})
+  const late=structuredClone(w)
+  command(w,'authorize_route',{...authority,when:{at:expiry-.000001}})
+  command(late,'authorize_route',{...authority,when:{at:expiry}})
+  elapse(w,DAY-w.now)
+  assert.ok(renewed(w,turnover,w.now))
+  elapse(late,32*3600-late.now)
+  assert.deepEqual(x(late).cadence.receipts.slice(3).map(r=>r.qualified),[false,false,false])
+  command(late,'authorize_route',authority)
+  elapse(late,8*3600)
+  assert.ok(proof(late,turnover,late.now))
+  assert.equal(renewed(late,turnover,late.now),false)
 })
 
 test('acceptance without recovery retains the delivery but does not restore dispatch',()=>{

@@ -40,7 +40,7 @@ function rootAt(w:World,a:Asset){
   }
   a.flight.rig!.attached=attached
 }
-function canonical(w:World,a:Asset){
+export function canonical(w:World,a:Asset){
   if(!a.links.length)return
   const all=linked(w,a.id),root=all.find(s=>s.kind==='station')??all[0]
   rootAt(w,root)

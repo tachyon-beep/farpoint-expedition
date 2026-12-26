@@ -231,12 +231,8 @@ function report(db: Ledger, s: Schedule, sealed: boolean) {
     unexpectedActors: runs.some(r => r.unexpectedActors.length), summary, comparisons, runs }
 }
 
-// Store the assignment roster separately from mutable flights. A single SQLite
-// snapshot freezes all endpoints and costs; later client activity cannot rewrite it.
-export function benchmark(db: Ledger, args: string[]) {
+function runBenchmark(db: Ledger, args: string[]) {
   const [command, study, phase, ...rest] = args
-  db.db.exec(`CREATE TABLE IF NOT EXISTS benchmarks (
-    study TEXT NOT NULL, split TEXT NOT NULL, schedule TEXT NOT NULL, final TEXT, PRIMARY KEY(study, split))`)
   const insert = (s: Schedule) => db.db.prepare('INSERT INTO benchmarks(study,split,schedule) VALUES (?,?,?)')
     .run(s.study, s.split, JSON.stringify(s))
   if (command === 'new') {
@@ -262,21 +258,26 @@ export function benchmark(db: Ledger, args: string[]) {
   if (command === 'config' || command === 'brief') return pilot(db, schedule, command, rest)
   if (command === 'report' && split === 'holdout') throw new Error('No interim holdout reports; stop clients and finish first')
   if (command === 'freeze' && !phase?.trim()) throw new Error('Record the frozen protocol and selection history')
-  // Ledger.reserve owns its transaction; publish the new assignments only when
-  // the development snapshot is committed, never before.
-  const next = command === 'freeze' ? reserve(db, schedule, 'holdout', phase) : undefined
-  const seal = command !== 'report'
-  db.db.exec(seal ? 'BEGIN IMMEDIATE' : 'BEGIN')
+  const results = report(db, schedule, command !== 'report')
+  if (command === 'report') return results
+  db.db.prepare('UPDATE benchmarks SET final=? WHERE study=? AND split=?').run(JSON.stringify(results), study, split)
+  if (command === 'finish') return results
+  const next = reserve(db, schedule, 'holdout', phase)
+  insert(next)
+  return jobs(next)
+}
+
+// The snapshot, newly reserved flights and assignment roster must become
+// visible together. Failed or competing releases must not leave orphan trials.
+export function benchmark(db: Ledger, args: string[]) {
+  db.db.exec(`CREATE TABLE IF NOT EXISTS benchmarks (
+    study TEXT NOT NULL, split TEXT NOT NULL, schedule TEXT NOT NULL, final TEXT, PRIMARY KEY(study, split))`)
+  if (['jobs', 'brief', 'config'].includes(args[0])) return runBenchmark(db, args)
+  db.db.exec(args[0] === 'report' ? 'BEGIN' : 'BEGIN IMMEDIATE')
   try {
-    const results = report(db, schedule, seal)
-    if (seal) {
-      const update = db.db.prepare('UPDATE benchmarks SET final=? WHERE study=? AND split=? AND final IS NULL')
-        .run(JSON.stringify(results), study, split)
-      if (!update.changes) throw new Error('Split already sealed')
-      if (next) insert(next)
-    }
+    const result = runBenchmark(db, args)
     db.db.exec('COMMIT')
-    return next ? jobs(next) : results
+    return result
   } catch (error) {
     db.db.exec('ROLLBACK')
     throw error

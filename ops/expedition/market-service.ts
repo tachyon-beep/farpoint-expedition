@@ -6,7 +6,7 @@ import { free, hold, kg, put, release, reserve, room, take } from '../endurance/
 import { service } from '../endurance/industry.ts'
 import { battery } from '../endurance/reliability.ts'
 import { breach, page, pageFields, record, x, type Challenge } from './core.ts'
-import { available, funds, invoice, pledge, release as unpledge, statement, transfer } from './finance.ts'
+import { available, funds, invoice, pledge, release as unpledge, statement, transfer, collect } from './finance.ts'
 import { handover, lock } from './launch.ts'
 import { release as relieve, reserve as staff } from './labor.ts'
 
@@ -62,7 +62,7 @@ function finishLift(w:World,cancel=false){
   }
   unpledge(w,b.id)
   if(b.status==='inserted')transfer(w,b.owner,'launch',lift.price,'freight',b.id)
-  else if(a)lock(w,a,false)
+  else if(a){lock(w,a,false);collect(w)}
   delete ramp.queue;ramp.history.push(b);log(w,'lift_result',{...b});record(w,'provider_handover',{...b},a?.id)
   return {...b}
 }
@@ -97,7 +97,7 @@ function deliver(w:World){
   }else{
     // Rejected consignments remain with the carrier at the unloading yard.
     // Do not put them back in the origin depot without a return journey.
-    h.status='rejected'
+    h.status='rejected';collect(w)
   }
   r.history.push(h);delete r.haul;log(w,'freight_result',{...h});record(w,'freight_'+h.status,{...h},a.id)
 }
@@ -195,8 +195,12 @@ export function serviceDue(w:World){
 }
 function lifecycle(w:World){
   const {demand,mill,road}=x(w).market.service,s=statement(w)
+  // Unpaid expenses are already accrued. Only outstanding principal and
+  // collateral add to the all-in cost, even after a loan matures in arrears.
+  let totalCost=s.expenses+s.outstanding
+  for(const bill of x(w).finance.arrears)if(bill.kind!=='principal'&&bill.kind!=='internal')totalCost-=bill.amount
   return {demand,mill,line,imports,dispatch:road.haul,expenses:s.expenses,costs:s.costs,remainingLiabilities:s.outstanding,
-    totalCost:s.expenses+s.outstanding,operatingMargin:(demand?.revenue??0)-s.expenses-s.outstanding}
+    totalCost,operatingMargin:(demand?.revenue??0)-totalCost}
 }
 export function serviceCost(key:string,p:Data){
   if(key==='lift_book')return lift.price+lift.fee

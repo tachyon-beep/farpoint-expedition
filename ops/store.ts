@@ -120,10 +120,14 @@ export class ControlStore {
   }
   replay(id:string) {
     return this.transact(()=>{
-      const row=this.row(id),a=makeOperation(id,JSON.parse(row.initial))
+      const row=this.row(id)
+      // Resume through the same JSON boundary as live commands. In particular,
+      // signed zero in a procedure register becomes +0 on the next intervention.
+      let a=decode(JSON.stringify(makeOperation(id,JSON.parse(row.initial))))
       if(row.idle) runIdle(a)
       let matched=true
       for(const entry of this.db.prepare('SELECT * FROM interventions WHERE id=? AND revision IS NOT NULL ORDER BY revision').iterate(id)) {
+        if(a.revision) a=decode(JSON.stringify(a))
         const result=submit(a,String(entry.actor),entry.role as Role,JSON.parse(String(entry.payload)))
         if(JSON.stringify(result)!==entry.result) matched=false
       }

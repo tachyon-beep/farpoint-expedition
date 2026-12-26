@@ -147,7 +147,13 @@ export function page(db:DatabaseSync,id:string,secret:string,who:Access|null,opt
   if(filter.from!==undefined){terms.push('time>=?');args.push(filter.from)}
   if(filter.to!==undefined){terms.push('time<=?');args.push(filter.to)}
   if(filter.asset!==undefined){terms.push('asset=?');args.push(filter.asset)}
-  if(filter.actor!==undefined){terms.push('actor=?');args.push(filter.actor)}
+  if(filter.actor!==undefined) {
+    // Review authors live in the immutable terms, not the archive's actor
+    // column. Match before pagination, including on already written saves.
+    terms.push(`(actor=? OR (tag='proposal' AND event ->> '$.data.proposer.actor'=?)
+      OR (tag='review' AND event ->> '$.data.reviewer'=?))`)
+    args.push(filter.actor,filter.actor,filter.actor)
+  }
   if(filter.tag!==undefined){terms.push('tag=?');args.push(who&&filter.tag==='telemetry_summary'?'telemetry':filter.tag)}
   // Expired, unpinned packets are represented once per measurement hour. Keep
   // immutable originals for exact operator replay, not as pilot measurements.

@@ -43,6 +43,9 @@ function reconstruct(w: World, stream: Iterable<Source>, scope: Scope, boundary:
   const orders = new Map<string, string>(), proposals = new Map<string, string>(), reviews = new Map<string, string>()
   const grants = new Map<string, string>(), jobs = new Map<string, string>()
   const related = new Set<string>(), events: Source[] = [], reports = new Map<string, string>()
+  // Watches pin their delivered evidence. Keep those samples available for
+  // drill-down without expanding the incident into an entire telemetry trace.
+  const pinned = new Set(w.pinned)
   let first: Source | undefined
   for (const f of x(w).facts) {
     const key = `F${f.id}`
@@ -53,7 +56,7 @@ function reconstruct(w: World, stream: Iterable<Source>, scope: Scope, boundary:
   for (const e of stream) {
     const local = e.asset === asset || identifies(e.data, asset)
     if (local && !e.private && !first && warning(e, part)) first = e
-    if (e.tag === 'telemetry' && first !== e) continue
+    if (e.tag === 'telemetry' && first !== e && (e.private || !pinned.has(e.seq))) continue
     if (!e.private && e.measuredAt !== undefined) reports.set(packet(e, e.measuredAt), `R${e.seq}`)
     const key = `${e.private ? 'P' : 'R'}${e.seq}`, { data, tag } = e
     const basis = e.private ? 'physical' : ['knowledge', 'team_note'].includes(tag) ? 'authored' : controlTags.includes(tag) ? 'decision' : 'delivered'

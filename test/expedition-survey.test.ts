@@ -84,6 +84,12 @@ test('overlapping map resolutions, occultation and dosimetry retain independent 
     const compared=d.query('compare_surveys',{body:'lune',alternatives:[site],evidence:[radar.id,spectral.id]})
     assert.deepEqual((compared.sites as Data[])[0].measurements,[radar.id,spectral.id])
     assert.ok(radar.footprint.radius<spectral.footprint.radius)
+    // The second point is inside the spectrum but outside the radar beam.
+    const selection={body:'lune',alternatives:[site,{lat:0,lon:-164}],index:1,reason:'Assess the edge of the ice signal.'}
+    assert.throws(()=>d.issue('choose_site',{...selection,evidence:[spectral.id]}),/distinct measured map/)
+    for(const evidence of [[spectral.id,radar.id],[radar.id,spectral.id]]){
+      assert.equal(d.issue('choose_site',{...selection,evidence}).lon,-164)
+    }
     assert.ok(limb.values.density.value<=limb.values.density.error)
     assert.deepEqual(dose.epochs,[390,690,990])
     assert.equal(dose.values.doseRate.unit,'µSv/day')
@@ -146,6 +152,26 @@ test('spectra and borehole tests create no stock. Recovery exhausts the shared c
     assert.equal(depositAt(untouched,'haven',0,0).ore,virgin.ore)
     assert.deepEqual(deposit('haven',0,0),virgin)
   })
+})
+
+test('same-tick estimates and site commitments after course dispatch cannot backdate a landing',()=>{
+  const w=create('dispatch',{family:'unknown-moon',seed:42}),d=desk(w)
+  const body='lune',site={lat:0,lon:-165}
+  d.issue('observe_target',{asset:'probe',body,method:'tracking',calibration:'reference'})
+  d.issue('observe_target',{asset:'home',body,method:'radar',...site})
+  d.wait(720)
+  const [map]=records(d,{method:'radar'}),[arc]=records(d,{method:'tracking'})
+  const fit=arc.values.mu
+  w.assets.probe.ground=true // synchronous dispatch, with the desk clock still paused
+  d.issue('fly_course',{asset:'probe',mode:'land',body,...site,mu:Number(fit.value.toPrecision(2))})
+  d.issue('estimate_body',{body,quantity:'mu',...fit,evidence:[arc.id],reason:'Fit after dispatch.'})
+  d.issue('choose_site',{body,alternatives:[site],index:0,evidence:[map.id],reason:'Commit after dispatch.'})
+  d.wait(4320)
+  const [flight]=x(w).flight.history
+  assert.ok(flight.ok&&flight.dv>0)
+  assert.equal(flight.start,720)
+  const result=unknownMoon.evaluate(w)
+  for(const objective of unknownMoon.objectives.slice(0,3))assert.equal(result[objective],false,objective)
 })
 
 test('reconnaissance, powered descent and a received assay beat transferred assumptions and a direct unsurveyed attempt',()=>{

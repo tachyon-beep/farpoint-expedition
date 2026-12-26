@@ -93,6 +93,48 @@ test('a starved engine cannot burn or leak isolated stock; opening the line need
   f.controls.throttle=1;step(f,.1);near(f.stages[0].fuel,450-11200/(360*G0))
 })
 
+test('the final fuel pulse loads its mount even when the tank empties inside the tick',()=>{
+  const f=assemble({modules:[],mounts:[{part:'engine:0:0',axialN:50000}]}).flight
+  f.stages[0].fuel=2;syncTanks(f)
+  f.controls.throttle=1
+  const split=structuredClone(f)
+  step(f,.1)
+  step(split,.02);step(split,.08)
+  for(const craft of [f,split]) {
+    const rig=craft.rig!,h=rig.hull!
+    assert.ok(rig.parts[h.index['engine:0:0']].failed)
+    assert.ok(h.mounts['engine:0:0'].forceN>50000)
+    near(h.mounts['tank:0:0'].fuel!,craft.stages[0].fuel)
+  }
+  near(f.stages[0].fuel,0)
+})
+
+test('a nozzle failure on the pad cannot erase the fuel already drawn from its tank',()=>{
+  const f=assemble({modules:[],mounts:[{part:'engine:0:0',axialN:3000}]}).flight
+  f.status='pad';f.r=[bodies.haven.radius,0,0];f.v=groundVelocity(bodies.haven,f.r)
+  const start=f.stages[0].fuel,e=engines.wisp
+  f.controls.throttle=.1;step(f,.1)
+  assert.equal(f.status,'pad');assert.equal(engineFactor(f),0)
+  near(start-f.stages[0].fuel,.01*e.thrust/(e.isp*G0))
+  near(f.rig!.hull!.mounts['tank:0:0'].fuel!,f.stages[0].fuel)
+})
+
+test('an idle engine cannot reserve a shared line ahead of a powered transfer',()=>{
+  const f=assemble({modules:['brace'],stages:[{engine:'wisp',engines:1,tank:'pod',tanks:2}],replace:['fuel'],lines:[
+    {id:'shared',from:'tank:0:1',to:'module:0',service:'fuel',rate:5},
+    {id:'nozzle',from:'module:0',to:'engine:0:0',service:'fuel',rate:40},
+    {id:'cross',from:'module:0',to:'tank:0:0',service:'fuel',rate:10}]}).flight
+  f.stages[0].fuel-=10;syncTanks(f)
+  const h=f.rig!.hull!,kg=mass(f)
+  h.pump={from:'tank:0:1',to:'tank:0:0',rate:0,wh:0,left:1};refresh(f)
+  const pump=h.pump
+  for(let i=0;i<2;i++)stepServices(f,serviceSpan(f),150,150)
+  near(h.mounts['tank:0:1'].fuel!,449);near(h.mounts['tank:0:0'].fuel!,441)
+  near(mass(f),kg);near(pump.wh,20/3600)
+  assert.equal(h.pump,undefined)
+  near(h.flow,5)
+})
+
 test('competing engines share a directed residual; recirculation cannot multiply throughput; transfer consumes pump Wh',()=>{
   const f=assemble({modules:['brace'],stages:[{engine:'wisp',engines:2,tank:'pod',tanks:2}],replace:['fuel'],lines:[
     {id:'plate',from:'tank:0:1',to:'module:0',service:'fuel',rate:50,loss:.2},
@@ -129,6 +171,21 @@ test('a moving array stops on first contact or a power crossing; the stored pose
   for(let i=0;i<60&&loaded.moving;i++)stepServices(copy,serviceSpan(copy),200,200)
   assert.equal(joint.reason,'obstruction');assert.ok(!joint.latched)
   near(copy.rig!.parts[loaded.index[id]].at[0],-1.5-Math.cbrt(90/480))
+})
+
+test('wing deployment changes the accelerometer and aerodynamic moment together',()=>{
+  const f=assemble({modules:['wing'],mounts:[{part:'module:0',at:[3,0,0],joint:{travel:[2,0,0],seconds:1,watts:60}}]}).flight
+  f.r=[bodies.haven.radius+2000,0,0];f.v=add(groundVelocity(bodies.haven,f.r),[100,0,0])
+  const h=f.rig!.hull!,id='module:0',j=h.mounts[id].joint!
+  j.target=1;j.latched=false;h.moving=id;refresh(f)
+  near(properties(f).pressure[0],0)
+  for(let i=0;i<=10;i++) {
+    const t=telemetry(f)
+    // Axial flow gives 1.35 m² of stack drag plus 0.08 m² per deployed fin pair.
+    near(t.g*G0*t.mass/t.q,1.35+.08*i/10)
+    if(i<10)stepServices(f,.1,200,200)
+  }
+  assert.ok(properties(f).pressure[0]>0)
 })
 
 test('failed payload opens its breaker without losing wheels; coolant and data isolation have distinct effects',()=>{

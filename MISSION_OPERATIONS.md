@@ -68,7 +68,9 @@ Compare numerical invariants against analytic solutions or tighter integrations.
 
 ## Operator quick start
 
-Use Node 24+ and `npm ci`. `npm run check` checks TypeScript; `npm test` runs the regression and mission tests. The existing entry point `node mcp.ts` now also offers `start_operation`. This unrestricted server is for development, not a blind trial. `sandbox` accepts `design` and `payloads` with optional `coupler` on port modules. The other dispatches have fixed hardware and seeded conditions. The director can commission more sandbox launches on the same clock.
+Use Node 24.2+ and `npm ci`. `npm run check` checks TypeScript; `npm test` runs the regression and mission tests. The existing entry point `node mcp.ts` now also offers `start_operation`. This unrestricted server is for development, not a blind trial. `sandbox` accepts `design` and `payloads` with optional `coupler` on port modules. The other dispatches have fixed hardware and seeded conditions. The director can commission more sandbox launches on the same clock.
+
+Cancelled programs report how many actions actually ran before cancellation. Blackout duration counts elapsed simulation time even when a flight ends inside a step. For historical recordings, retain the original build: a changed acknowledgment can alter the radio schedule. The director prints the replay verdict and returns a nonzero exit status on divergence.
 
 ```sh
 export FARPOINT_DB="$PWD/.farpoint/operations.db"

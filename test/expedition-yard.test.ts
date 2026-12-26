@@ -80,6 +80,8 @@ test('orbital assembly cannot spend a kit in the next hold; cancellation scraps 
     d.issue('release_drawing',{drawing})
     const terms={yard:'Platform',drawing,drawingRevision,ships:['Orbiter','Canceled']},q=d.query('quote_vehicle',{drawing})
     const stock=quantity(station,'metal'),cash=available(w)
+    d.issue('release_drawing',{drawing:'NoPort',modules:['wheel','battery']})
+    assert.throws(()=>d.issue('fabricate_vehicle',{...terms,drawing:'NoPort'}),/compatible exposed powered ports/)
     assert.throws(()=>d.issue('fabricate_vehicle',terms),/equipment/)
     d.issue('transfer_resources',{asset:'Freight',to:'Platform',resource:'equipment',amount:2})
     d.wait(49)
@@ -119,6 +121,11 @@ test('orbital assembly cannot spend a kit in the next hold; cancellation scraps 
     assert.equal(quantity(station,'scrap'),Number(q.dryKg)+2*Number(q.scrapKg))
     assert.equal(w.assets.Canceled,undefined);assert.ok(audit(w).balanced)
     assert.throws(()=>d.issue('control_yard',{yard:'Platform',job:run.job,action:'cancel'}),/active job/)
+    assert.equal(d.issue('orbital_berth',{asset:orbiter.id,peer:station.id,action:'radar'}).latched,1)
+    d.issue('orbital_berth',{asset:orbiter.id,peer:station.id,action:'separate'})
+    assert.deepEqual(orbiter.links,[]);assert.deepEqual(station.links,[supply.id])
+    assert.ok(norm(sub(orbiter.flight.v,station.flight.v))>.2)
+    assert.equal(mass(orbiter.flight),q.acceptedKg);assert.ok(audit(w).balanced)
   })
 })
 
@@ -133,6 +140,33 @@ test('a failed loaded test retains the rejected hull and consumes the actual tes
   assert.equal(mass(a.flight),q.acceptedKg);assert.equal(quantity(a,'fuel'),5999)
   assert.ok(audit(w).balanced)
   assert.throws(()=>d.issue('fly_course',{asset:a.id,mode:'orbit'}),/serviceable/)
+})
+
+test('the last accessible kilogram still loads the nozzle and a failed proof leaves isolated fuel intact',()=>{
+  const w=create('proof',sandbox),d=desk(w)
+  withSystem(x(w).system,()=>{
+    const a=existing(w,{id:'Weak',altitude:0,ground:true,inventory:{fuel:451}},
+      {drawing,stages:[{engine:'wisp',engines:1,tank:'pod',tanks:2}],mounts:[{part:'engine:0:0',axialN:100}],
+        replace:['fuel'],lines:[{id:'feed',service:'fuel',from:'tank:0:1',to:'engine:0:0',rate:100}]})
+    connect(w,yard,a.id)
+    const kg=mass(a.flight),starts=a.flight.plant!.startsLeft[0],h=installed(a)!
+    const run=d.issue('test_vehicle',{yard,ship:a.id})
+    d.wait(Number(run.seconds))
+    const proof=w.events.find(e=>e.tag==='yard_test'&&e.data.ship===a.id)!.data
+    assert.equal(proof.passed,false)
+    assert.equal(ready(w,a.id),false)
+    assert.ok(a.flight.rig!.parts.find(p=>p.id==='engine:0:0')!.failed)
+    // The stand follows Haven's rotation, adding a small inertial load.
+    assert.ok(Math.abs(h.mounts['engine:0:0'].forceN-Number(proof.thrustN))<.001)
+    assert.equal(a.flight.plant!.startsLeft[0],starts-1)
+    assert.equal(proof.fuelKg,1)
+    assert.equal(proof.kg,kg-1)
+    assert.equal(mass(a.flight),kg-1)
+    assert.equal(h.mounts['tank:0:0'].fuel,450)
+    assert.equal(h.mounts['tank:0:1'].fuel,0)
+    assert.equal(quantity(a,'fuel'),450)
+    assert.ok(audit(w).balanced)
+  })
 })
 
 test('engine wear, heat history and serial change custody once; test before dispatch and salvage the donor once',()=>{
@@ -190,6 +224,27 @@ test('tank exchange preserves residual contents and their original serials, not 
     assert.equal(quantity(b,'fuel'),5688.75);assert.equal(quantity(a,'fuel'),6000)
     assert.equal(installed(b)!.serials['tank:0:0'],serial);assert.equal(installed(b)!.mounts['tank:0:0'].fuel,5688.75)
     assert.equal(ready(w,a.id),false);assert.equal(ready(w,b.id),false)
+    assert.ok(audit(w).balanced)
+  })
+})
+
+test('stage release cannot take the identity of an existing ship or a paid hull awaiting assembly',()=>{
+  const w=create('registry',sandbox),d=desk(w)
+  withSystem(x(w).system,()=>{
+    const bank={engine:'wisp',engines:1,tank:'pod',tanks:1} as const
+    const stack=existing(w,{id:'Stack',altitude:20000},{drawing:'Carrier',stages:[bank,bank]})
+    const occupied=addAsset(w,{id:'booster1000',altitude:30000}),ordered='booster1001'
+    d.issue('release_drawing',{drawing})
+    const run=d.issue('fabricate_vehicle',{yard,drawing,drawingRevision,ships:[ordered]})
+    w.nextId=999
+    const booster=separate(w,stack)
+    assert.notEqual(booster.id,ordered)
+    assert.equal(w.assets[occupied.id],occupied)
+    assert.equal(w.assets[ordered],undefined)
+    d.wait(Number(run.seconds))
+    assert.ok(ready(w,ordered))
+    assert.equal(installed(w.assets[ordered])!.drawing,drawing)
+    assert.equal(installed(booster)!.drawing,'Carrier')
     assert.ok(audit(w).balanced)
   })
 })

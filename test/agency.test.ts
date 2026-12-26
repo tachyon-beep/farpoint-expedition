@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Ledger } from '../ledger.ts'
+import { elevation } from '../sim/environment.ts'
+import { scale } from '../sim/math.ts'
+import { bodies } from '../sim/orbit.ts'
 import { ControlStore } from '../ops/store.ts'
 import { witness } from '../ops/reference.ts'
 import { makeOperation, submit } from '../ops/control.ts'
@@ -114,6 +117,59 @@ test('durable retries preserve effects, specialist proposals require independent
   assert.throws(()=>store.submit(id,'boss','director',{revision:3,key:'after',op:'wait',seconds:1}),/sealed/i)
 })
 
+test('replay resumes onboard registers from the persisted intervention boundary',t=>{
+  const ledger=new Ledger(':memory:');t.after(()=>ledger.db.close())
+  const store=new ControlStore(ledger)
+  const {id}=store.create({family:'sandbox',seed:12})
+  store.submit(id,'pilot','solo',{revision:0,key:'program',op:'send',ship:'v1',program:{period:1,timeout:10,steps:[
+    {op:'set',register:0,value:[0,'neg']},
+    {op:'wait',seconds:2},
+    {op:'drive',channel:'heading',value:['$0',-1,'atan2']},
+  ]}})
+  store.submit(id,'pilot','solo',{revision:1,key:'start',op:'wait',seconds:1})
+  const resumed=new ControlStore(ledger)
+  resumed.submit(id,'pilot','solo',{revision:2,key:'turn',op:'wait',seconds:3})
+  assert.equal(resumed.get(id).run.flight.controls.heading,180)
+  assert.deepEqual(resumed.replay(id),{matched:true,revision:3})
+})
+
+test('rejected commissioning rolls back the partial launch and spends one attempt across retries',t=>{
+  const ledger=new Ledger(':memory:');t.after(()=>ledger.db.close())
+  const store=new ControlStore(ledger)
+  const {id}=store.create({family:'sandbox',seed:12,attempts:4})
+  store.submit(id,'pilot','solo',{revision:0,key:'clear',op:'send',ship:'v1',program:{period:1,timeout:10,steps:[
+    {op:'act',action:{op:'control',throttle:1}},{op:'wait',seconds:3},{op:'act',action:{op:'cut'}},
+  ]}})
+  store.submit(id,'pilot','solo',{revision:1,key:'wait',op:'wait',seconds:4})
+  const before=store.get(id)
+  const design={...before.run.flight.design,build:{}}
+  const launch={revision:2,key:'launch',op:'launch' as const,design,payloads:[design]}
+  const rejection={code:'INVALID_LAUNCH',message:/available port/}
+  assert.throws(()=>store.submit(id,'pilot','solo',launch),rejection)
+  const resumed=new ControlStore(ledger)
+  assert.deepEqual(resumed.get(id),before)
+  assert.throws(()=>resumed.submit(id,'pilot','solo',launch),rejection)
+  assert.throws(()=>resumed.submit(id,'pilot','solo',{...launch,payloads:[]}),{code:'KEY_REUSE'})
+  assert.equal(resumed.report(id).attempts,3)
+  assert.equal(resumed.submit(id,'pilot','solo',{...launch,key:'retry',payloads:[]}).ship,'v2')
+  assert.deepEqual(resumed.replay(id),{matched:true,revision:3})
+})
+
+test('a terminal impact within a blackout charges only the elapsed part of the integration step',()=>{
+  const a=makeOperation('impact',{family:'landing',seed:2}),f=a.run.flight
+  a.case.blackout=0
+  f.axis=[1,0,0]
+  f.r=scale(f.axis,bodies.cinder.radius+elevation('cinder',0,0)+1)
+  f.v=[-50,0,0]
+  submit(a,'crew','solo',{revision:0,key:'impact',op:'wait',seconds:1})
+  assert.equal(f.status,'destroyed')
+  // Ground keeps waiting after the undelivered loss, but the vehicle's
+  // communications clock ends at the localized impact, not the step end.
+  assert.equal(a.now,1)
+  assert.ok(f.t>0&&f.t<.1)
+  assert.equal(a.metrics.blackoutSeconds,f.t)
+})
+
 test('cancellation propagates; a delivered abort does not rewind a saved execution prefix',()=>{
   const a=makeOperation('cancel',{family:'sandbox',seed:2})
   const call=(p:Change)=>submit(a,'crew','solo',{...p,key:`s${a.revision}`,revision:a.revision})
@@ -123,5 +179,6 @@ test('cancellation propagates; a delivered abort does not rewind a saved executi
   call({op:'cancel',command:command!});assert.equal(a.run.flight.controls.throttle,1)
   call({op:'wait',seconds:3,until:{event:'receipt',command:command!}})
   assert.equal(a.run.flight.controls.throttle,0);assert.equal(a.orders[0].state,'cancelled');assert.ok(a.now<7)
+  assert.equal(a.orders[0].executed,1)
   assert.ok(a.run.flight.stages[0].fuel<fuel)
 })

@@ -51,7 +51,7 @@ export function projection(w:World,who:Access):Data {
   authority(w,who)
   return {...base(w),role:who.role,assets:Object.values(w.seen),...agency.panels(w,who),
     ...(w.x?within(w,()=>profile().panels(w,who)):{shipments:transport.summary(w),strategy:strategy.summary(w)}),
-    schedule:w.orders.filter(o=>!o.result).map(radio.publicOrder)}
+    schedule:w.orders.filter(radio.pendingOrder).map(radio.publicOrder)}
 }
 export function operatorProjection(w:World):Data {
   const grant=Object.values(w.grants).find(x=>x.from<=w.now&&x.until>w.now)
@@ -66,7 +66,7 @@ function briefing(w:World,who:Access) {
   const pending=w.pending
   if(pending&&pending.grant===who.grant)out.continuation=pending.token
   const items:Data={...agency.brief(w,who),delayed:recent.filter(x=>w.now-x.measuredAt>2*DAY).map(x=>({asset:x.id,age:w.now-x.measuredAt})),
-    awaiting:w.orders.filter(o=>!o.result&&o.state!=='cancelled'&&o.state!=='expired').map(radio.publicOrder),
+    awaiting:w.orders.filter(radio.pendingOrder).map(radio.publicOrder),
     ...(w.x?profile().brief(w,who):{strategy:strategy.summary(w)}),fleet:recent.map(x=>({id:x.id,kind:x.kind,body:x.body,crew:x.crew.length,status:x.status,seq:x.seq}))}
   if(w.x) {
     // An asset-scoped lease may itself contain 128 long identifiers. The

@@ -44,7 +44,8 @@ export async function host(ledger:Ledger,args:string[],input?:unknown):Promise<D
   const deadline=rows.length?rows[0].start+limits.wallMs:start+limits.wallMs
   function limitsHit(){
     const u=meter(rows,limits,team,new Set(),start)
-    return rows.length>limits.rounds||u.measured.tokens>limits.tokens||u.measured.usdMicros>limits.usdMicros||u.forks>limits.forks||
+    return rows.length>limits.rounds||u.measured.tokens>limits.tokens||(!reply&&u.measured.tokens===limits.tokens)||
+      u.measured.usdMicros>limits.usdMicros||u.forks>limits.forks||
       u.substitutions>limits.substitutions||start>=deadline
   }
   let round:number,who:Access,reply:Response|undefined
@@ -142,7 +143,7 @@ export async function host(ledger:Ledger,args:string[],input?:unknown):Promise<D
       const result=await call(c.tool,c.args)
       if(result.error)break
       if(result.stop==='cutoff'||result.stop==='horizon'){state='closed';break}
-      if(result.stop==='shift'||!active(who)){state='turnover';break}
+      if(result.stop==='shift'||!active(who)){if(!decision.stop)state='turnover';break}
     }
     finish.run(!decision?'invalidOutput':state,Date.now(),!decision?'Expected a valid decision envelope':null,round)
     return {state}

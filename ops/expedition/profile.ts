@@ -12,6 +12,7 @@ import { breach, optionsSchemaX, versions, x, type Challenge, type Domain, type 
 import { generate, withSystem } from './system.ts'
 import * as survey from './survey.ts'
 import * as workforce from './workforce.ts'
+import { rotate } from './labor.ts'
 import * as finance from './finance.ts'
 import * as market from './market.ts'
 import * as engineering from './engineering.ts'
@@ -29,6 +30,7 @@ export { withSystem, finance, survey, research, yard }
 export * as labor from './labor.ts'
 export { chart } from './survey.ts'
 export { abort } from './flight.ts'
+export { electricInterval } from './successor.ts'
 export { separate } from './engineering.ts'
 export { assetLocked as locked, shoreDispatch, shoreWatts } from './launch.ts'
 
@@ -172,10 +174,15 @@ export function boundary(w:World,dt:number){
   reliability.due(w);custody.due(w);industry.due(w)
   for(const m of settled)m.due?.(w)
   radio.arrivals(w)
+  market.reviewFunding(w)
   automation.safety(w)
   if(radio.dispatch(w,commands(w)))industry.due(w)
   for(const m of dispatch)m.due?.(w)
-  controls.due(w);radio.transmit(w)
+  controls.due(w)
+  // Local policies and timed commands can interrupt work after the elapsed
+  // shifts settled. Release those duties before telemetry and the next interval.
+  rotate(w)
+  radio.transmit(w)
   if(w.metrics.crewLost)breach(w,'protected lives')
   challenge(state.family)?.monitor?.(w,dt)
 }

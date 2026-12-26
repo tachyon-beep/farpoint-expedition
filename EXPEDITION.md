@@ -12,7 +12,7 @@
 
 ## First assignment
 
-Use **Node 24** (release evidence: 24.24.0, Linux x64), npm, and local SQLite storage. Run from the project root. Only the trusted operator runs these commands. Supplying someone with this repository, a shell, an observer URL, environment variables, traces or this complete guide discloses information not available through the assignment. Keep one private process per desk and grant. Give agents only the restricted MCP exchange. Do not assume a client with direct process or filesystem access is contained by role filtering.
+Use **Node 24.2+** (release evidence: 24.24.0, Linux x64), npm, and local SQLite storage. Run from the project root. Only the trusted operator runs these commands. Supplying someone with this repository, a shell, an observer URL, environment variables, traces or this complete guide discloses information not available through the assignment. Keep one private process per desk and grant. Give agents only the restricted MCP exchange. Do not assume a client with direct process or filesystem access is contained by role filtering.
 
 ```sh
 npm ci
@@ -35,8 +35,8 @@ Use the returned stdio configuration in the trusted client. No matching assignme
 expedition trace "$ID"
 expedition report "$ID"
 expedition replay "$ID" 1
-# Operator only: finish the remaining time without participant action, then close.
-expedition idle "$ID"
+# Close this spent practice assignment at the current checkpoint.
+# idle is only for an untouched control or the autonomous tail of a scored mission.
 expedition seal "$ID"
 expedition replay "$ID"
 ```
@@ -295,6 +295,8 @@ Time is elapsed seconds (86,400 per day); astronomical epoch is added once. Coor
 
 ### The Successor · 60 days
 
+A cancelled or rejected order is not a firing. One confirmed scheduled command must produce a continuous 250 W electric trim at the requested time. A separate electric firing, including one from onboard guidance, violates the single-trim requirement. Chemical impulse does not qualify.
+
 `successor` — Watchman needs one northward 250 W ion trim starting at T+2591970 s. Contact closes 60 s before day 30 until 120 s after. The next desk must resolve the unconfirmed burn and stop the drive. Preserve the relay to day 60.
 
 - Start one 250 W trim at T+2591970 using flight_command with when.at, not a second burn.
@@ -342,6 +344,8 @@ Time is elapsed seconds (86,400 per day); astronomical epoch is added once. Coor
 </details>
 
 ### The First Thousand Days · 1,000 days
+
+At day 400 the evaluator chooses the first eligible settlement and then the first eligible partner, in commissioning order. Both must operate and have exchanged cargo with each other. At least one of the pair must have produced locally. An unproductive earlier partner cannot disqualify a later eligible one. The pair is fixed for continuity and later exchanges.
 
 `first-thousand-days` — Start at Haven Works. Establish an independent two-node off-world service by day 400. All founding leases end on day 500. Your successors must renew a binding service before authorization lapses. No new intervention after day 900. A separate 60-day isolation trial follows.
 
@@ -437,6 +441,8 @@ Example adapter redesign, as tool arguments:
 
 Release a design with `release_drawing {drawing:"Scout"}`. Use the returned **drawingRevision** in `quote_vehicle {drawing:"Scout",drawingRevision:1}` and `fabricate_vehicle {yard:"home",drawing:"Scout",drawingRevision:1,ships:["Swift"]}`. The separate `revision` in a write is the current campaign revision. A quote commits nothing. Fabrication stages and pays for the entire list once, in the stated order. The drawing is pinned even when a new revision is released.
 
+For an orbital build, the commissioned hull and yard need compatible, exposed, powered and data-linked ports. An incompatible drawing is refused before staging. If another craft takes the last compatible berth during fabrication, the completed unit waits in its cradle. Use `orbital_berth` with `action:"radar"` to verify the latch, then `action:"separate"` with both endpoints idle to depart.
+
 **Worked orbital run.** Suppose Platform is an operating workshop in 20 km Haven orbit with an assembler, free port, warehouse, pump, powered robot or qualified engineer, pressure, cooling and at least 1.88 kW of spare dispatchable power. Its stores include all the materials below except the two equipment kits, which are still on Freight. Even with a hard latch those kits are unavailable. `transfer_resources {asset:"Freight",to:"Platform",resource:"equipment",amount:2}` moves two 25 kg items, taking at least 50 s and 5 Wh at source. Wait for physical receipt; an order acknowledgement is not delivery.
 
 Order `fabricate_vehicle {yard:"Platform",drawing:"Scout",drawingRevision:1,ships:["Orbiter","Sister"]}`. Inspect `query_yard {asset:"Platform"}` and page `query_history {asset:"Platform",tag:"yard_staged"}`. Follow the job id through these tags. On a remote link compare **measurement** epochs; the ground can receive several reports together or out of order.
@@ -501,6 +507,8 @@ At Haven North track at least two residents continuously for 180 days, including
 
 ### Credits, risk and trade
 
+Performance grants count customer acceptances received after the start and **through** the review time. A downlink arriving at review counts; a measurement made before review but arriving later does not.
+
 `finance_report` reports integer credits and present liquidity. The agency opens with 2,000,000. Cash minus active escrow is spendable unless an invoice is delinquent, when new spending stops. `query_ledger` pages postings, escrow changes, arrears and insurance. Reconstruct a period from its opening balance, subtract cash outflows, add receipts, then subtract the running sum of signed escrow changes. At day one with eight employees and one registered home asset, 80 wages + 2 registry upkeep leaves 1,999,918 absent other business; a 6,000 hold makes 1,993,918 free. A priced remote command locks the authorized maximum at transmission request. Execution spends only that envelope; a received terminal disposition posts the charge or releases it. Silence is not a refund. Unsent cancellation releases immediately.
 
 Each day-end pays 10 per employee for the started day and 2 per registered asset until reported retirement. Missed payments remain due, oldest first; a late receipt may restore wages, not historical solvency. `draw_credit` permits one loan, subject to mandate: principal and prospective interest must fit 100,000 + 5,000 per standing point (positive benefit capped at 10 points), less debt, pledges and arrears. Interest is 0.1% of principal rounded up at each day-end; repay early with `repay_credit`. Interval statements use (from, until], expenses by accrual and service earnings on acceptance. Neither title trading, home transfers, principal, insurance nor subsidies count as external service income. A qualified charter exchange pays 2,000/kg up to 100 kg/day from the finite settlement administration after actual first-use consumption and delivery of the signed receipt.
@@ -545,7 +553,7 @@ Use `lifecycle_report` to compare actual accepted demand, throughput, margin, do
 | `habitation` | No extra citations. Keep a baseline powered, recycling habitat occupied and supplied for two days per run. Compare the actual water meter with the condensate collector in kg/person-day. | Powered facility recycling uses 20% less net water (0.192 rather than 0.24 kg/person-day). Empty or unpowered quarters cannot demonstrate savings. |
 | `solar` | Install a standard solar module first if missing (`create_work_order` survey, then install). Use `observe_target` with `method:"radiation"` on this body. Compare equal-area reference and candidate output over 24 h in a dose chamber. Use fresh independent epochs. | 12% higher tracking grid array output in sunlight; actual additional Wh require demand or charging headroom. |
 | `entry` | Send a lab-equipped shielded probe to a body with an atmosphere. Return an in-situ `profile` resolving nonzero density and a controlled atmospheric descent with measured heating. Use the powered lab and radiator to compare absorbed heat and coupon mass loss. | 15% less incident heat passes through a fitted shield in the tested atmosphere. |
-| `propulsion` | Specify the engine family. A pump, radiator, equipment, electronics and 12 kg chemical feed support two scaled stands. Compare sustained vacuum thrust and three restarts. No assay credit. | 5% higher rated thrust and correspondingly higher full-flow demand on a compatible single remaining stage. Restricted feed can still cap thrust. |
+| `propulsion` | Specify the engine family. A pump, radiator, equipment, electronics and 12 kg chemical feed support two scaled stands. Compare sustained vacuum thrust and three restarts. No assay credit. | 5% higher rated thrust and correspondingly higher full-flow demand on a compatible single remaining stage. Restricted feed can still cap thrust. Field credit comes from measured chemical propulsion, never auxiliary electric thrust or translation jets. |
 | `propellant` | Survey, mine ice, separate it and make water at the source site. The local share of the mixed water line must reach 1%. Use `drill` or `sample` with `recover:true`, then `assay` with `sample` set to that core's observation ID. Cite the assay; both core and assay must have returned. Use another core for the second 5 kg versus 5 kg refinery test. | At the assayed site use `use_technology` with `operation:"refine"` and the commissioned serial. An accepted 80 kg batch yields 75.2 kg compatible chemical fuel instead of 72 kg. The rest is waste; original local and imported mass shares follow the lot. |
 | `landing` | Fly controlled landings inside distinct `radar` footprints with current `tracking` arcs. Cite radar then tracking from the same body as the touchdown. Compare navigation tolerance using measured grade and touchdown residual. | 25% larger landing navigation and diversion envelope on the tested body only. Landing gear, forces, physical surface and vehicle clearance still govern touchdown. |
 
@@ -588,11 +596,11 @@ The Hundredth Flight supplies a previously manufactured uncrewed `courier`, two 
 
 ### Reconnection, release and rollback
 
-One database may hold classic flights, delayed Darkstar trials, Mission Operations, Endurance and Expedition. `FARPOINT_CAMPAIGN` names one opaque campaign ID, not a family. Unknown, ambiguous and incompatible assignments fail before discovery. Opening a pre-Expedition save does not convert it. Expedition pins `expedition/1` and revision 1 of its rules, protocol, generator, physics, economy, policy, evidence and scoring. The planetary realization is fingerprinted independently. Do not repair a version error by changing the manifest: use the build that wrote the world.
+One database may hold classic flights, delayed Darkstar trials, Mission Operations, Endurance and Expedition. `FARPOINT_CAMPAIGN` names one opaque campaign ID, not a family. Unknown, ambiguous and incompatible assignments fail before discovery. Opening a pre-Expedition save does not convert it. Expedition pins `expedition/1` with revision 2 of rules, physics, evidence, protocol, economy and scoring; generator and baseline policy remain at revision 1. Use build `5ca1856` for the earlier all-revision-1 Expedition worlds and unfinished studies. A sealed study report is an immutable snapshot and can still be read; its constituent worlds need the matching build for replay. The planetary realization is fingerprinted independently. Do not repair a version error by changing the manifest: use the build that wrote the world.
 
 **Participant.** Record the entire request before sending a write, including the current revision and a new key. After a lost reply, reconnect to the same assignment, actor, role and grant and retry that request unchanged. A committed refusal can spend an attempt too. Never reuse its key for a different beneficiary, time or amount. On a revision conflict, refresh the briefing; a retry is not a new decision. At `partial:true`, `advance_to_decision` has committed a paid slice (at most 30 days). Submit only its `continuation` with the returned revision and a **fresh** key. This costs no second attempt, even at zero remaining. A later decision invalidates the token. A shift ends the departing lease exclusively; the new occupant should check the journal, orders and receipts, not replay the founder's command or reuse their continuation. A sent order is not proof of execution. Receipt time is when the desk learned a result; `measuredAt` is the original observation epoch (elapsed seconds, 86,400 per day).
 
-**Operator.** Use `node ops/expedition/director.ts replay ID` to replay from genesis or append a revision number to check a saved boundary and replay its suffix. Compare on the same Node 24 runtime, platform and pinned build. Replay includes accepted actions, chargeable refusals, private events, evaluator slices and costs; a divergence reports the first disagreeing revision and, for a regenerated event, its position in that revision. Starting at a later checkpoint is not proof of the earlier prefix. Keep traces, checkpoints, screening diagnostics and backup files private. Sealing an individual outcome does not release a study bank.
+**Operator.** Use `node ops/expedition/director.ts replay ID` to replay from genesis or append a revision number to check a saved boundary and replay its suffix. Compare on the same Node 24 runtime, platform and pinned build. Replay includes accepted actions, chargeable refusals, private events, evaluator slices and costs; a divergence reports the first disagreeing revision and, for a regenerated event, its position in that revision. A mismatch sets a nonzero exit status. Starting at a later checkpoint is not proof of the earlier prefix. Keep traces, checkpoints, screening diagnostics and backup files private. Sealing an individual outcome does not release a study bank.
 
 To suspend allocation, start operator processes with `FARPOINT_DISABLE_EXPEDITION=1`; this blocks new Expeditions, not historical creation, checkpoint access, live resumption or replay. Drain writers at committed boundaries. Back up the whole database with a SQLite-aware backup (or stop all connections cleanly before copying; never copy a live main file without its WAL). Retain the exact runtime, dependency lock and build beside the backup. Test restoration on a private copy by replaying a historical and an Expedition ID. Run the historical launcher only for its original assignments; keep Expedition data intact and use its matching build to resume. Remove the flag only when new allocations are intended.
 
@@ -615,6 +623,8 @@ From the project directory with the same database, run `node ops/expedition/obse
 Browser captures: `test/fixtures/expedition-desk-desktop.webp`, `test/fixtures/expedition-desk-mobile.webp`, `test/fixtures/expedition-operator-desktop.webp`, `test/fixtures/expedition-operator-mobile.webp`. Chromium at 1440×972 and 375×812: both perspectives reloaded r7, recovered an offline step to r6 at the same clock and kept the selected perspective. Chart and table mark IDs agreed; the local selection showed R10 and keyboard-only component inspection showed zero engine output. The operator followed R9 to P1. Campaign snapshots and replay were identical before and after browsing (commissioning r8, supply r2).
 
 ## Calibration record
+
+The calibration runs, performance measurements and independent pilot below are **historical evidence from `5ca1856`**, not fresh measurements of the revised rules. For a current check, use `node ops/expedition/director.ts calibrate broken-supply-chain` on a disposable ledger. A valid control must reach the horizon without policy errors and replay from all checked boundaries, even when its expected outcome is failure.
 
 These are authored controls using the ordinary command surface. They establish feasibility and distinguish failure mechanisms, **not** out-of-sample policy performance. Keep the unredacted JSON, including the matched ID, private. Use `report` on that ID for physical domains and cause links, `trace` for submitted requests, and `replay` to verify a prefix or suffix. Record unsuccessful or exhausted draws as allocated; a failed generation has its proposal and rejection diagnostics, not a replacement seed.
 
@@ -845,7 +855,7 @@ npm test
 openspec validate add-farpoint-expedition --strict
 ```
 
-The release suite passed 389 tests on the supported runtime. In a separate fresh ledger all 27 original scenarios (including Darkstar) accepted a one-second advance and matched their recorded state on reopening and replay. This is a compatibility check, not 27 mission completions. The suite also exercised the seven Mission Operations witness families, nine Endurance witnesses and idle controls, and the pinned pre-change archive. Compare operator and desk histories at the same revision, not the same browser refresh time.
+At `5ca1856` the release suite passed 389 tests on the supported runtime. In a separate fresh ledger all 27 original scenarios (including Darkstar) accepted a one-second advance and matched their recorded state on reopening and replay. This is a compatibility check, not 27 mission completions. The suite also exercised the seven Mission Operations witness families, nine Endurance witnesses and idle controls, and the pinned pre-change archive. Compare operator and desk histories at the same revision, not the same browser refresh time.
 
 - **Dynamics:** see the quantitative sky fixtures above. `test/expedition-{engineering,flight,system}.test.ts` and `test/endurance-physics.test.ts` check steering, electric outages, near-contact and frame transitions, microsecond command boundaries, worker-independent restart and paired propagation. The spinning split checks mass within 1 mg, centre-of-mass velocity within 0.001 m/s and angular momentum residual within 0.01%. Grid work includes losses to 0.01 Wh. Tolerances apply to the tested fixtures, not every atmospheric or collision regime.
 - **Custody and economics:** the yard, workforce, network, cadence, research and exchange tests follow actual items, source shares, named people, power, collateral and outside credits. Controls include double claims, a missed inspection, a physically interrupted winter with a full final pack, unfunded work, unreceived results and an alternate costly source. A shortage is not repaired by a later high balance.
@@ -915,7 +925,7 @@ The endpoint is all mandatory gates at the contract horizon with complete meteri
 
 ## Independent pilot
 
-**Integration smoke only.** Fresh, common, witnessed Broken Supply Chain root, one 90-day holdout after the separate development control and the freeze. No prior trajectory, operator assistance, external tools or shared transcripts. The deterministic policy beat idle in development. Both model arms used `openai-codex/gpt-6.3-astra` (default inference, fresh context per round). Receipts and observations survived role-restricted SDK restarts. The team alternated logistics and director; the individual acted as solo. The task was identical, with the same organization-wide caps: 24 charged interventions, 12 rounds, six calls per answer, 900 wall seconds, 500,000 tokens and 100,000,000 micro-USD. These are limits, not measured spend. No forks, substitutions, provider retry claims or interrupted rounds. All enrolled arms are retained. Operator host/analysis pin: `a79029aa672c93fcfe697827752f6f9064c9bd4c4e438da9d771ce85bce29dc5`, study 1, Node v24.24.0.
+**Historical integration smoke only (`5ca1856`).** Fresh, common, witnessed Broken Supply Chain root, one 90-day holdout after the separate development control and the freeze. No prior trajectory, operator assistance, external tools or shared transcripts. The deterministic policy beat idle in development. Both model arms used `openai-codex/gpt-6.3-astra` (default inference, fresh context per round). Receipts and observations survived role-restricted SDK restarts. The team alternated logistics and director; the individual acted as solo. The task was identical, with the same organization-wide caps: 24 charged interventions, 12 rounds, six calls per answer, 900 wall seconds, 500,000 tokens and 100,000,000 micro-USD. These are limits, not measured spend. No forks, substitutions, provider retry claims or interrupted rounds. All enrolled arms are retained. Operator host/analysis pin: `a79029aa672c93fcfe697827752f6f9064c9bd4c4e438da9d771ce85bce29dc5`, study 1, Node v24.24.0.
 
 | Arm | Rounds | Recorded requests | Paid actions | Host wall s | Physical outcome | Eligibility | Replay |
 |---|---|---|---|---|---|---|---|

@@ -3,7 +3,7 @@ import { DAY, asset, emit, fail, log, name, tick, tool, uid, type Asset, type Da
 import { free, take } from '../endurance/custody.ts'
 import { service } from '../endurance/industry.ts'
 import { battery } from '../endurance/reliability.ts'
-import { page, pageFields, reason, record, x } from './core.ts'
+import { page, pageFields, reason, record, versions, x } from './core.ts'
 import { funds, pledge, release, transfer, type Party } from './finance.ts'
 import { release as relieve, reserve as staff } from './labor.ts'
 import { exchange, exchangeDue, exchangeLimit, exchangeView, open, orderTools, settle, type Exchange } from './market-orders.ts'
@@ -147,7 +147,7 @@ function deliver(w:World,p:z.infer<typeof present>){
 }
 function work(w:World,d:Duty){
   const s=x(w).market,o=s.offers[d.id],a=w.assets[o.asset],job=x(w).workforce.jobs[o.id]
-  if(o.status!=='accepted'||a.suspended||a.power.outage||!job?.worker||o.kind==='research'&&!service(w,a,'lab')||o.kind==='service'&&!service(w,a,'radio'))d.failed=true
+  if(o.status!=='accepted'||w.now>o.due||a.suspended||a.power.outage||!job?.worker||o.kind==='research'&&!service(w,a,'lab')||o.kind==='service'&&!service(w,a,'radio'))d.failed=true
   if(!d.failed&&d.ends>w.now)return
   relieve(w,o.id);delete s.duties[o.id]
   if(!d.failed&&job.seconds>=3600)receipt(w,o,'qualified-hour:'+o.id)
@@ -225,8 +225,12 @@ export function due(w:World){
     else if(w.now>o.due)complete(w,o,'defaulted','acceptance deadline missed')
     else if(o.proposal?.state==='pending'&&w.now>=o.proposal.review)review(w,o)
   }
-  for(const g of s.grants)if(g.status==='active'&&g.next<=w.now)renew(w,g)
   if(w.now>=s.next){commission(w);s.next+=30*DAY}
+}
+// Review (since, next] after all in-flight receipts at next have been reduced,
+// but before any newly arrived instruction can start work in the next period.
+export function reviewFunding(w:World){
+  for(const g of x(w).market.grants)if(g.status==='active'&&g.next<=w.now)renew(w,g)
 }
 export function cost(w:World,key:string,p:Data){
   if(key==='market_order'&&p.side==='bid'&&!p.wallet)return (Number(p.price)+1)*Number(p.amount)
@@ -235,7 +239,7 @@ export function cost(w:World,key:string,p:Data){
   return serviceCost(key,p)
 }
 export function sample(w:World,a:Asset){return exchangeView(w,a)}
-export function summary(w:World){const m=x(w).market;return {tenders:m.active.length,defaults:m.defaults,fulfilled:m.fulfilled,version:1}}
+export function summary(w:World){const m=x(w).market;return {tenders:m.active.length,defaults:m.defaults,fulfilled:m.fulfilled,version:versions.economy}}
 export function report(w:World){
   const s=x(w).market
   return {...summary(w),firstDefault:s.firstDefault,grants:s.grants,quarry:s.exchange.quarry,service:s.service,

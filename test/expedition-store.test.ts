@@ -143,6 +143,26 @@ test('rollback and lost replies retain a single order, receipt epoch, citation, 
   assert.deepEqual(a.trace(id),damaged)
 })
 
+test('replay audits restored event times and the revision that made a citation permanent',t=>{
+  const open=database(t),a=open(),w=a.create(sandbox),{id}=w,who=defaultAccess(w)
+  a.submit(id,who,{key:'cite',revision:0,tool:'team_note',args:{text:'opening stock',evidence:[w.seen.home.seq]}})
+  a.submit(id,who,{key:'advance',revision:1,tool:'advance_to_decision',args:{seconds:5}})
+  a.db.close()
+  const b=open()
+  b.db.exec('BEGIN')
+  b.db.prepare("UPDATE expedition_events SET time=5 WHERE id=? AND tag='team_note'").run(id)
+  assert.deepEqual(b.history(id,who,{revision:1,tag:'team_note',to:0}).events,[])
+  assert.deepEqual(b.replay(id,1),{matched:false,revision:1,divergence:'event',event:1})
+  b.db.exec('ROLLBACK')
+  b.db.prepare('UPDATE expedition_pins SET revision=2 WHERE id=?').run(id)
+  for(const from of [0,1]) {
+    const mismatch=b.replay(id,from)
+    assert.equal(mismatch.matched,false)
+    assert.equal(mismatch.revision,1)
+    assert.equal(mismatch.divergence,'pin')
+  }
+})
+
 test('zero-budget paid continuation after restart matches uninterrupted state, hidden events and charges exactly',t=>{
   const open=database(t),a=open(),w=a.create({...isolated,attempts:1}),{id}=w,who=defaultAccess(w)
   a.db.exec('BEGIN IMMEDIATE')

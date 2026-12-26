@@ -3,7 +3,7 @@ import { DAY, LIMIT, asset, emit, fail, name, tick, tool, uid, type Asset, type 
 import { catalog, put, release, reserve, room, take } from '../endurance/custody.ts'
 import { service } from '../endurance/industry.ts'
 import { page, pageFields, record, x } from './core.ts'
-import { funds, pledge, release as unpledge, transfer, type Party } from './finance.ts'
+import { funds, pledge, release as unpledge, transfer, type Party, collect } from './finance.ts'
 
 const products={filter:{reference:10,base:90},fuel:{reference:100,base:4},metal:{reference:100,base:6}} as const
 type Product=keyof typeof products
@@ -96,6 +96,7 @@ export function settle(w:World,data:Data){
     transfer(w,p.from,'exchange',p.fee,'fee',p.reason)
     ex.confirmed.push(data.fill as Fill)
   }
+  if(p.release)collect(w)
   delete ex.pending[id]
 }
 function close(w:World,b:Book,o:Order){

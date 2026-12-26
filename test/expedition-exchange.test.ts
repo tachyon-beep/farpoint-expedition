@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DAY, type World } from '../ops/endurance/core.ts'
+import { DAY, executeTool, type World } from '../ops/endurance/core.ts'
 import { free, quantity, startTransfer, take } from '../ops/endurance/custody.ts'
-import { apply, elapse, readTool } from '../ops/endurance/engine.ts'
+import { apply, elapse, readTool, registry } from '../ops/endurance/engine.ts'
 import { genesis } from '../ops/endurance/radio.ts'
 import { addAsset, connect, defaultAccess, disconnect } from '../ops/endurance/world.ts'
 import { x, type Desk, type RunKind } from '../ops/expedition/core.ts'
@@ -60,6 +60,27 @@ test('competing partial bids clear by price/time/rank; residual hold expires; qu
   assert.equal(d.query('finance_report').pledged,202)
   d.wait(DAY+60);assert.equal(d.query('finance_report').pledged,0)
   assert.equal(statement(w).earned,0);balanced(w)
+})
+
+test('partial fill price improvement and cancellation refund only free collateral to overdue payroll',()=>{
+  for(const price of [95,100]){
+    const w=create('refund',{family:'sandbox',seed:42}),d=desk(w)
+    const bid=d.issue('market_order',{asset:'home',side:'bid',product:'filter',amount:12,price,expires:DAY+60})
+    const capital=available(w)
+    charge(w,capital,'other infrastructure')
+    d.wait(DAY)
+    const f=d.query('finance_report'),life=d.query('lifecycle_report')
+    const residual=2*(price+1)
+    assert.equal(f.pledged,residual);assert.equal(f.arrears,price===95?82:0)
+    assert.equal(life.totalCost,capital+910+82+residual)
+    assert.equal(life.operatingMargin,-Number(life.totalCost))
+    d.issue('market_cancel',{asset:'home',id:bid.id})
+    const after=d.query('finance_report')
+    assert.equal(after.arrears,0);assert.equal(after.pledged,0);assert.equal(after.firstInsolvency,DAY)
+    assert.equal(after.available,12*(price+1)-910-82)
+    assert.equal(x(w).workforce.people.Ada.unpaid,0)
+    assert.equal(statement(w).costs.goods,900);assert.equal(statement(w).costs.fee,10);balanced(w)
+  }
 })
 
 test('private offices price a remote shortage locally; title at depot does not deliver freight; agency cannot reuse the pledged stock',()=>{
@@ -122,6 +143,43 @@ test('a mutually priced contract pays only on consumption; research and employme
   assert.throws(()=>d.issue('present_contract',delivery),/matching terms/)
   d.issue('present_contract',{...delivery,version:2});assert.equal(quantity(w.assets.home,'fuel'),before-10)
   d.wait(30*DAY);assert.equal(m.grants[0].paid,1);assert.equal(statement(w).earned,780);balanced(w)
+})
+
+test('a performance award includes receipts arriving at review but not one tick afterwards',()=>{
+  for(const delay of [0,.000001]){
+    const w=create('award',{family:'sandbox',seed:42}),d=desk(w),m=x(w).market
+    const offer=Object.values(m.offers).find(o=>o.kind==='delivery')!
+    const key={asset:'home',contract:offer.id,version:1}
+    d.issue('request_funding',{periods:2,amount:100})
+    d.issue('contract_decision',{...key,action:'accept',reason:'local stores'})
+    // Shorten the award period and control the downlink, not its payload.
+    const grant=m.grants[0];grant.next=3600
+    w.assets.home.ground=false
+    executeTool(registry(w).get('present_contract')!,w,defaultAccess(w),key)
+    w.signals.find(s=>s.tag==='customer_receipt')!.arrives=grant.next+delay
+    assert.equal(offer.status,'accepted')
+    d.wait(3601)
+    assert.equal(offer.status,'fulfilled')
+    assert.equal(grant.paid,delay?0:1)
+    assert.equal(grant.status,delay?'withdrawn':'active')
+    balanced(w)
+  }
+})
+
+test('a qualified hour earns acceptance at the deadline but defaults one tick later',()=>{
+  const w=create('hours',{family:'sandbox',seed:42}),d=desk(w),m=x(w).market
+  const accept=(kind:string)=>{
+    const o=Object.values(m.offers).find(o=>o.kind===kind)!,key={asset:'home',contract:o.id,version:o.version}
+    d.issue('contract_decision',{...key,action:'accept',reason:'qualified'})
+    return key
+  }
+  const onTime=accept('employment'),late=accept('service'),due=m.offers[onTime.contract].due
+  d.wait(due-3600);d.issue('present_contract',onTime)
+  d.wait(due-3600+.000001);d.issue('present_contract',late)
+  d.wait(due+.000001)
+  assert.equal(m.offers[onTime.contract].status,'fulfilled')
+  assert.equal(m.offers[late.contract].status,'defaulted')
+  assert.equal(statement(w).earned,150);assert.equal(statement(w).costs.penalty,60);balanced(w)
 })
 
 test('provider rival consumes the sole slot, closed warehouse rejects the paid consignment and does not credit stock',()=>{

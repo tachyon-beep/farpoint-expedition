@@ -1,12 +1,11 @@
 import { z } from 'zod'
 import { DAY, EPS, LIMIT, asset, emit, fail, name, tick, tool, uid, type Asset, type Data, type Signal, type Tool, type World } from '../endurance/core.ts'
 import { weigh } from '../endurance/custody-ledger.ts'
-import { operating } from '../endurance/grid.ts'
 import { due as dispatch } from '../endurance/industry.ts'
 import { factor } from '../endurance/reliability.ts'
 import { page, pageFields, record, x } from './core.ts'
 import { charge } from './finance.ts'
-import { breathable, capacity, ceiling, deficit, enlist, fit, hour, ratings, release, reserve, rotate, shift, tuition, wage,
+import { breathable, capacity, ceiling, deficit, enlist, fit, habitable, hour, ratings, release, reserve, rotate, shift, tuition, wage, workingHatch,
   type Person, type Rating, type Shift, type Skill, type Workforce } from './labor.ts'
 import { waterFactor } from './research.ts'
 
@@ -74,11 +73,8 @@ function resident(w:World,a:Asset,id:string){
   return p
 }
 function berths(w:World,a:Asset,n:number){
-  const p=a.flight.plant!
   if(n>capacity(a))fail('SEATS','Insufficient working berths')
-  if(a.status!=='operational'||a.suspended||a.power.outage||!p.bus.life||!p.powered||!p.bus.coolant||p.faults.coolant||
-    !factor(w,a,'filter')||a.kind!=='ship'&&!operating(w,a,'habitat')||!breathable(a,n)||p.incapacitated||p.water<=0||a.ship.supplies<=0)
-    fail('HABITAT','Require pressurized, stocked, powered receiving quarters')
+  if(!habitable(w,a,n))fail('HABITAT','Require pressurized, stocked, powered receiving quarters')
 }
 function occupancy(w:World,a:Asset,crew:string[]){
   const p=a.flight.plant!
@@ -94,7 +90,7 @@ export function move(w:World,from:string,to:string,crew:string[],relief:string[]
   const a=asset(w,from),b=asset(w,to)
   if(!a.links.includes(to)||!b.links.includes(from)||!crew.length)fail('LINK','Require a direct physical link and passengers')
   function after(end:Asset,outgoing:string[],incoming:string[]){
-    if(!operating(w,end,'port')||!factor(w,end,'seal')||end.stock.line||end.flight.controls.throttle)
+    if(!workingHatch(w,end)||end.stock.line||end.flight.controls.throttle)
       fail('HATCH','Require two idle working hatches')
     if(outgoing.length&&!breathable(end,end.ship.crew.length))fail('HATCH','Require pressure access')
     if(new Set(outgoing).size!==outgoing.length)fail('CREW','Duplicate passenger')

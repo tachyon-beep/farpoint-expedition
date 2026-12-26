@@ -7,7 +7,7 @@ import { Ledger } from '../ledger.ts'
 import { ControlStore } from '../ops/store.ts'
 import { execute } from '../sim/commands.ts'
 import { DAY, log, type Event, type Request } from '../ops/endurance/core.ts'
-import { apply, create, elapse } from '../ops/endurance/engine.ts'
+import { apply, create, elapse, projection } from '../ops/endurance/engine.ts'
 import { appendEvents, historyTables, page } from '../ops/endurance/history.ts'
 import { CampaignStore } from '../ops/endurance/store.ts'
 import { defaultAccess } from '../ops/endurance/world.ts'
@@ -127,6 +127,57 @@ test('radio checkpoint, exact replay from either boundary, read-only first diver
   assert.throws(()=>resumed.replay(id),/unsupported.*rules.*2/i)
   assert.throws(()=>resumed.submit(id,who,{...cut,key:'retry-next',revision:2}),/unsupported.*rules.*2/i)
   assert.deepEqual(resumed.db.prepare('SELECT * FROM endurance_worlds WHERE id=?').get(id),old)
+})
+
+test('a timed ground command moves from pending to confirmed and fires a receipt watch at execution',t=>{
+  const open=database(t),store=new CampaignStore(open()),w=store.create({...options,ships:0})
+  const {id}=w,who=defaultAccess(w)
+  const {order}=store.submit(id,who,{tool:'reserve_resources',args:{asset:'s1',resource:'water',amount:10,expires:300,when:{at:60}},key:'hold',revision:0})
+  store.submit(id,who,{tool:'set_watch',args:{condition:{kind:'commitment',source:'order',id:order,state:'confirmed'}},key:'confirm',revision:1})
+  store.submit(id,who,{tool:'advance_to_decision',args:{seconds:30},key:'receive',revision:2})
+  assert.equal(store.get(id).orders[0].state,'received')
+  const resumed=new CampaignStore(open())
+  const result=resumed.submit(id,who,{tool:'advance_to_decision',args:{seconds:90},key:'wait',revision:3})
+  assert.equal(result.stop,'watch');assert.equal(result.time,60)
+  const head=resumed.get(id),o=head.orders[0]
+  assert.equal(o.state,'confirmed');assert.equal(o.result!.receivedAt,60)
+  assert.equal(head.agency.watches[0].last!.evidence,o.result!.seq)
+  assert.deepEqual(resumed.query(id,who,'agency_briefing',{}).awaiting,[])
+  assert.ok(resumed.replay(id).matched&&resumed.replay(id,3).matched)
+})
+
+test('a successor sees a received order awaiting execution, not a withdrawn transmission',t=>{
+  const open=database(t),a=new CampaignStore(open()),w=a.create({family:'sandbox',seed:1,workload:'telemetry',horizon:300})
+  const {id}=w,first=defaultAccess(w)
+  const intent={tool:'reserve_resources',args:{asset:'far',resource:'water',amount:10,expires:299,when:{at:105}}}
+  const issued=a.submit(id,first,{...intent,key:'send',revision:0})
+  const queued=a.submit(id,first,{...intent,key:'second',revision:1})
+  a.submit(id,first,{tool:'cancel_transmission',args:{order:queued.order},key:'withdraw',revision:2})
+  a.submit(id,first,{tool:'advance_to_decision',args:{seconds:100,until:'receipt'},key:'ack',revision:3})
+  a.submit(id,first,{tool:'handover',args:{successor:'Dawn',reason:'rotation'},key:'shift',revision:4})
+  a.db.close()
+  const b=new CampaignStore(open()),boundary=b.get(id),next=defaultAccess(boundary)
+  const pending=b.query(id,next,'agency_briefing',{}).awaiting as {id:string;state:string;at:number}[]
+  assert.deepEqual(pending.map(o=>[o.id,o.state,o.at]),[[issued.order,'received',105]])
+  assert.deepEqual(projection(boundary,next).schedule,pending)
+  b.submit(id,next,{tool:'advance_to_decision',args:{seconds:180},key:'finish',revision:5})
+  assert.equal(b.get(id).orders[0].state,'confirmed')
+  assert.deepEqual(b.query(id,next,'agency_briefing',{}).awaiting,[])
+  assert.deepEqual(b.replay(id,5),{matched:true,revision:6})
+})
+
+test('history attributes proposals to the proposer and decisions to the reviewer across a restart',t=>{
+  const open=database(t),a=new CampaignStore(open()),w=a.create({...options,roles:['director','fleet']})
+  const {id}=w,director=defaultAccess(w,'director'),fleet=defaultAccess(w,'fleet')
+  const proposed=a.submit(id,fleet,{tool:'fire_impulse',args:{asset:'v1',dv:[1,0,0]},key:'ask',revision:0})
+  a.submit(id,director,{tool:'authorize',args:{proposal:proposed.proposal,version:1,decision:'reject',reason:'hold'},key:'review',revision:1})
+  a.db.close()
+  const b=new CampaignStore(open())
+  const proposals=b.history(id,director,{actor:fleet.actor,tag:'proposal'}).events
+  const reviews=b.history(id,director,{actor:director.actor,tag:'review'}).events
+  assert.deepEqual(proposals.map(e=>e.data.proposal),[proposed.proposal])
+  assert.deepEqual(reviews.map(e=>[e.data.proposal,e.data.decision]),[[proposed.proposal,'reject']])
+  assert.deepEqual(b.history(id,director,{actor:fleet.actor,tag:'review'}).events,[])
 })
 
 test('idle evaluation records an independent terminal checkpoint and never bills a controller',t=>{

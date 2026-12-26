@@ -10,6 +10,7 @@ import { x, type Desk } from '../ops/expedition/core.ts'
 import { brokenSupplyChain, necessaryRetreat, report, waterUse } from '../ops/expedition/network.ts'
 import { create, withSystem } from '../ops/expedition/profile.ts'
 import type { Crisis } from '../ops/expedition/supply-contracts.ts'
+import { charge } from '../ops/expedition/finance.ts'
 
 function desk(w:World):Desk {
   let who=defaultAccess(w)
@@ -60,6 +61,31 @@ test('a paid, partly loaded diversion retains the original commitment, mass and 
   d.wait(eta+72);assert.equal(s.duties[0].accepted,72)
   assert.deepEqual(report(w).freight,{packedMg:72e6,inTransitMg:0,unloadedMg:72e6,residualMg:0})
   assert.equal(s.journeys[0].traveled,2500);assert.ok(audit(w).balanced)
+})
+
+test('a partial relief load reduces the standing booking without counting as delivered in transit',()=>{
+  const w=make('broken-supply-chain'),d=desk(w),s=x(w).network
+  put(w,w.assets.works,'fuel',60,'opening reserve')
+  d.issue('revise_delivery',{duty:'first',corridor:'trunk',at:120,reason:'Coordinate the two carriers'})
+  d.issue('dispatch_relief',{corridor:'spur',amount:12})
+  d.wait(120)
+  assert.deepEqual(s.journeys.map(j=>[j.source,j.amount]),[['reserve',12],['works',60]])
+  assert.equal(s.duties[0].accepted,0);assert.equal(s.spent,310)
+  d.wait(3600)
+  assert.equal(s.duties[0].state,'met');assert.equal(s.duties[0].accepted,72)
+  assert.equal(report(w).freight.residualMg,0);assert.ok(audit(w).balanced)
+})
+
+test('scheduled contraction settles both the ticket and recourse from its own approved envelope',()=>{
+  const w=make('necessary-retreat'),d=desk(w),s=x(w).network
+  d.issue('contract_site',{asset:'pit',to:'refuge',reason:'Shelter the residents',when:{at:60}})
+  assert.equal(d.query('finance_report').pledged,220)
+  charge(w,Number(d.query('finance_report').available),'other infrastructure')
+  d.wait(60)
+  assert.equal(w.orders[0].state,'confirmed');assert.equal(w.roster.Jan,'refuge')
+  assert.equal(s.spent,220);assert.equal(s.duties[0].state,'displaced')
+  assert.deepEqual(x(w).finance.postings.slice(-2).map(p=>[p.to,p.kind,p.amount]),[['freight','freight',120],['settlement','penalty',100]])
+  assert.equal(d.query('finance_report').cash,0);assert.equal(d.query('finance_report').pledged,0)
 })
 
 test('a new slot and supplier are binding, but not a deadline waiver or free reservation',()=>{

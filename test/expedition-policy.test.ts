@@ -34,6 +34,15 @@ test('partial provider charges retained but visible-only and interrupted rounds 
   assert.ok(faults.has('missingMeter')&&faults.has('interrupted'))
 })
 
+test('missing provider totals do not erase known charges from the shared token cap',()=>{
+  const faults=new Set<string>()
+  const bill=meter([charged(1,{usage:{provider:'operator',receipt:'partial',input:60,cachedInput:20,output:30}}),
+    charged(2,{usage:{provider:'operator',receipt:'subsets',cachedInput:10,reasoning:5}})],limits,team,faults)
+  assert.deepEqual(bill.measured,{input:70,output:35,tokens:105,usdMicros:0})
+  assert.equal(bill.totals,null)
+  assert.ok(faults.has('tokens')&&faults.has('missingMeter'))
+})
+
 test('threshold agency uses only receipts: upper bound includes all timely loads and changes only on delivered variation',()=>{
   const sources=[{id:'fast',evidence:'manifest1',capacity:2,stock:3,loads:2,earliest:30,price:10},
     {id:'slow',evidence:'manifest2',capacity:8,stock:8,loads:1,earliest:61,price:10}]

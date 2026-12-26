@@ -68,10 +68,14 @@ export function meter(rows:Round[],limits:z.infer<typeof caps>,team:Strategy|und
       if(receipts.has(key))violations.add('duplicateMeter')
       receipts.add(key);billed++
     }
-    if(u?.input!==undefined)input+=u.input
-    if(u?.output!==undefined)output+=u.output
-    if(u?.total!==undefined)tokens+=u.total
-    if(u?.usdMicros!==undefined)usdMicros+=u.usdMicros
+    if(u){
+      // Even a partial receipt establishes a floor for the shared cap.
+      // Cache and reasoning are subsets, never additional token charges.
+      const inTokens=Math.max(u.input??0,u.cachedInput??0),outTokens=Math.max(u.output??0,u.reasoning??0)
+      input+=inTokens;output+=outTokens
+      tokens+=Math.max(u.total??0,inTokens+outTokens)
+      usdMicros+=u.usdMicros??0
+    }
   }
   const wallMs=rows.length?(rows.at(-1)!.end??now)-rows[0].start:0
   if(wallMs<0||rows.some(r=>r.end!==null&&r.end<r.start))violations.add('timingMismatch')

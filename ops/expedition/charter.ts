@@ -1,13 +1,11 @@
 import { z } from 'zod'
-import { seats } from '../../sim/program.ts'
 import { DAY, tool, type Asset, type World } from '../endurance/core.ts'
 import { free } from '../endurance/custody.ts'
 import { service } from '../endurance/industry.ts'
-import { factor } from '../endurance/reliability.ts'
 import { breach, record, x, type Challenge } from './core.ts'
 import * as cadence from './cadence.ts'
 import { statement } from './finance.ts'
-import { onWatch, supported } from './labor.ts'
+import { capacity, habitable, onWatch, supported, workingHatch } from './labor.ts'
 import { ready } from './launch.ts'
 import { waterUse } from './network.ts'
 import { operational } from './research.ts'
@@ -24,11 +22,10 @@ function staffed(w:World,a:Asset){
 /** A spare elsewhere in the system cannot help a crew in a failing cabin.
  * The rescue vehicle must be directly reachable without another maneuver. */
 export function refuge(w:World,a:Asset){
-  return a.links.some(id=>{
-    const b=w.assets[id]
-    if(b.kind!=='ship'||!b.links.includes(a.id)||!ready(w,b)||!factor(w,b,'seal')||!factor(w,b,'port')||!factor(w,a,'port')||
-       !b.flight.plant!.bus.life||!b.flight.plant!.powered||b.flight.plant!.incapacitated||!factor(w,b,'filter'))return false
-    return seats(b.flight)-b.ship.crew.length>=rescue.seats&&free(w,b,'food')>=rescue.food&&free(w,b,'water')>=rescue.water&&
+  return workingHatch(w,a)&&a.links.some(id=>{
+    const b=w.assets[id],occupants=b.ship.crew.length+rescue.seats
+    return b.kind==='ship'&&b.links.includes(a.id)&&capacity(b)>=occupants&&workingHatch(w,b)&&ready(w,b)&&
+      habitable(w,b,occupants)&&free(w,b,'food')>=rescue.food&&free(w,b,'water')>=rescue.water&&
       free(w,b,'oxygen')>=rescue.oxygen&&free(w,b,'fuel')>=rescue.fuel
   })
 }
@@ -38,17 +35,18 @@ function live(w:World,a:Asset){
 function establish(w:World){
   const state=x(w),sites=state.launch.sites
   const usable=Object.keys(sites).filter(id=>live(w,w.assets[id])&&cadence.commissioned(w,id))
+    .sort((a,b)=>sites[a].fact-sites[b].fact)
   for(const id of usable){
     const colony=w.assets[id]
     if(colony.kind!=='site'||!staffed(w,colony)||!refuge(w,colony))continue
-    const other=usable.find(peer=>peer!==id&&state.cadence.receipts.some(r=>r.to===peer&&r.from===id||r.to===id&&r.from===peer))
+    const other=usable.find(peer=>peer!==id&&(w.checks[id+':made']>0||w.checks[peer+':made']>0)&&
+      state.cadence.receipts.some(r=>r.to===peer&&r.from===id||r.to===id&&r.from===peer))
     if(!other)continue
     const vehicle=sites[id].asset,ascent=state.launch.flights[vehicle]
     const proof=state.flight.history.find(r=>r.asset===vehicle&&r.ok&&r.dv>0&&r.feedback>0&&r.from==='haven'&&r.body===colony.flight.body&&r.received&&r.choice)
     const choice=state.survey.choices.find(c=>c.id===proof?.choice)
     if(!proof||!choice||choice.time>proof.start||choice.evidence.length<2||choice.alternatives.length<2)continue
     if(!ascent?.agency||!ascent.built||!ascent.ascent||ascent.provider||!ascent.landed||ascent.departed!==proof.start)continue
-    if(!(w.checks[id+':made']>0)&&!(w.checks[other+':made']>0))continue
     const pair={settlement:id,partner:other}
     state.situation.nodes=pair;w.checks.bootstrap=w.now
     record(w,'qualified_bootstrap',{...pair,vehicle,serial:ascent.serial,feedback:proof.feedback,dv:proof.dv},id,

@@ -2,8 +2,7 @@ import { airDensity, groundVelocity, heatFlux, soundSpeed, spin, terrainHeight, 
 import { add, clamp, cross, DEG, dot, G0, norm, scale, sub, unit } from './math.ts'
 import { bodies, coastLimit, elements, propagate } from './orbit.ts'
 import { exposure, ION_EXHAUST, ION_NEWTONS_PER_WATT, perturbations } from './precision.ts'
-import { count } from './program.ts'
-import { consumeFuel, feed, feedMass, loadTree } from './hardware.ts'
+import { feed, feedMass, loadTree, resolveDepletion, withdrawFuel } from './hardware.ts'
 import { coolingTime, createRig, engineFactor, finishRig, properties, steer, thrustAxis } from './rig.ts'
 import { compose, fromBody, toBody, type Rotation } from './rotation.ts'
 import { currentSystem, terrainLimit } from './system.ts'
@@ -211,7 +210,11 @@ function properG(f: Flight, b: Body, kg: number, thrust: number, air: Vec, speed
   let force = scale(f.rig?.swivel?.axis ?? axis, thrust * f.controls.throttle)
   if (f.precision?.ionWatts) force = add(force,scale(f.axis, f.precision.ionWatts*ION_NEWTONS_PER_WATT))
   if (field) force = add(force,scale(field.photon,kg))
-  return norm(sub(force, resistance(f, f.r, f.axis, air, speed, q, mach, 1, f.rig && q ? count(f, 'wing') : 0))) / (kg * G0)
+  let wings = 0
+  if (f.rig && q) for (const part of f.rig.parts) {
+    if (part.kind === 'wing' && !part.failed) wings += f.rig.hull?.mounts[part.id].joint?.position ?? 1
+  }
+  return norm(sub(force, resistance(f, f.r, f.axis, air, speed, q, mach, 1, wings))) / (kg * G0)
 }
 
 export function telemetry(f: Flight): Telemetry {
@@ -478,11 +481,11 @@ export function drift(f: Flight, seconds: number, target?: Vec): void {
   if (hit && f.status !== 'destroyed') contact(f, b)
 }
 
-function consume(f: Flight, used: number, dv: number): void {
-  if (!used) return
+function consume(f: Flight, used: number, dv: number): boolean {
+  if (!used) return false
   const s = f.stages[0]
   s.fuel -= used
-  if (f.rig?.hull && !f.precision?.ionWatts) consumeFuel(f,used)
+  const depleted = !!f.rig?.hull && !f.precision?.ionWatts && withdrawFuel(f,used)
   f.expended += dv
   if (s.fuel <= DRY) {
     s.fuel = 0
@@ -490,6 +493,7 @@ function consume(f: Flight, used: number, dv: number): void {
     if (f.precision) f.precision.ionWatts = 0
     event(f, `${engines[s.engine].name} propellant exhausted`)
   }
+  return depleted
 }
 
 function surface(f: Flight, b: Body, dt: number): void {
@@ -553,13 +557,14 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
       if (swivel) swivel.axis = slew(swivel.axis, swivel.aim, dt)
       surface(f, b, dt)
       const point = target ?? aim(f, b)
+      const depleted = consume(f, used, used ? -exhaust(s, rho) * Math.log1p(-used / kg) : 0)
       if (shape) {
         f.heat *= Math.exp(-dt / coolingTime(shape))
         finishRig(f, shape, f.plant ? supported(f,dt) : steer(f, shape, dt, point, thrust), dt, support, thrust)
       } else unpowered(f, dt, point)
       f.peakG = Math.max(f.peakG, support / G0)
       if (env) env.maxLoad = Math.max(env.maxLoad, f.peakG)
-      consume(f, used, used ? -exhaust(s, rho) * Math.log1p(-used / kg) : 0)
+      if (depleted) resolveDepletion(f)
       if (seconds > dt && f.status !== 'destroyed') step(f, seconds - dt, target)
       return
     }
@@ -614,13 +619,14 @@ export function step(f: Flight, seconds: number, target?: Vec): void {
     p.ionEnergy += p.ionWatts*dt/3600
     exposure(f,dt)
   }
-  consume(f, burned, hit ? -ve * Math.log1p(-burned / kg) : dv)
+  const depleted = consume(f, burned, hit ? -ve * Math.log1p(-burned / kg) : dv)
   const flux = thermal(f, dt, midRho, midSpeed, shape ? coolingTime(shape) : COOL_TIME)
   if (shape) {
     const force = chemical * chemicalVe
     const pose = steer(f, shape, dt, command, force, midQ ? scale(drag, kg - used/2) : undefined, midQ, half!.q)
     finishRig(f, shape, pose, dt, proper, force, midQ, flux)
   }
+  if (depleted) resolveDepletion(f)
   if (env) {
     env.maxMach = Math.max(env.maxMach, mach, midMach)
     env.maxLoad = Math.max(env.maxLoad, f.peakG)

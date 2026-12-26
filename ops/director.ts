@@ -29,7 +29,11 @@ function main([op,id,arg,actor]:string[]) {
       return {id:a.id,roles:roster(a),assignment:`Begin with mission_status for id ${a.id}. Read the handbook and use only your assigned tools.`}
     }
     if(op==='report') return store.report(id)
-    if(op==='replay') return store.replay(id)
+    if(op==='replay'){
+      const replay=store.replay(id)
+      if(!replay.matched)process.exitCode=1
+      return replay
+    }
     if(op==='seal') {store.seal(id);return store.report(id)}
     if(op==='trace') {
       const a=store.get(id)
