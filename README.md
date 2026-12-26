@@ -2,21 +2,23 @@
 
 **Farpoint** is a spaceflight simulator and [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server for testing how language models plan and execute missions. Fly a single spacecraft, split responsibility across a team, or keep a settlement alive for 1,000 simulated days.
 
-[Flight recorder](#flight-recorder) · [Run the demo](#run-the-demo) · [Assign an agent](#assign-an-agent) · [Mission guides](#mission-guides) · [Research use](#research-use) · [Apache-2.0](LICENSE)
+**[Open the flight recorder](https://tachyon-beep.github.io/farpoint-expedition/)** · [Run the demo](#run-the-demo) · [Assign an agent](#assign-an-agent) · [Mission guides](#mission-guides) · [Research use](#research-use) · [Apache-2.0](LICENSE)
 
 ## Flight recorder
 
 **T+06:13:38.** Tern is flying toward Lune. The latest position report on the pilot’s desk still says *landed on Haven*. Would you send another launch command?
 
-Open **[docs/index.html](docs/index.html)** in a browser after downloading the source. Step through the sample return, compare the spacecraft with its last delivered telemetry, and inspect the actual MCP calls. Start at revision 14 for the reconnect. The recorder works offline, without installing anything.
+[Step through the sample return](https://tachyon-beep.github.io/farpoint-expedition/) in your browser. At revision 14, switch between **Spacecraft** and **Desk report**, then inspect the actual MCP calls. To use the recorder offline, download the source and open `docs/index.html`. No installation required.
 
 The record comes from an [authored pilot](ops/expedition/rehearsal.ts) using the same assigned stdio interface an agent gets. It is a demonstration of the simulator, not a model evaluation.
 
 ## Run the demo
 
-Use **Node.js 24.2+** and npm from the source root. No build step, external database, API key or model service is required. These examples use a POSIX shell.
+Use **Node.js 24.2+** and npm. No build step, external database, API key or model service is required. These examples use a POSIX shell.
 
 ```sh
+git clone https://github.com/tachyon-beep/farpoint-expedition.git
+cd farpoint-expedition
 npm ci
 umask 077
 mkdir -p .farpoint
@@ -88,9 +90,13 @@ On day 742, the incoming fleet operator sees a tanker reporting zero engine capa
 
 Farpoint is a **research preview**. The [study protocol](EXPEDITION.md#private-matched-experiments) separates development, calibration and held-out worlds. Authored solutions establish feasibility on particular worlds. The documented model pilots lacked complete provider metering and do not establish a ranking.
 
+This is the GPT-6.3 Astra implementation from John Morrissey’s coding assessment. [tachyon-beep/farpoint](https://github.com/tachyon-beep/farpoint) is a separate simulator. Its missions, scores and recordings are not interchangeable with these.
+
 - **Reproduce a run.** Retain the source revision, lockfile, runtime, rule versions and ledger. The reference runtime is Node 24.24.0 on Linux x64. See the [operator guide](EXPEDITION.md#operator-reference) for backup and version compatibility.
 - **Protect blind trials.** Isolate the process, files, model context, operator tools and observers. Role filtering alone does not isolate a client with shell access. The guides, recorder and tests contain solutions. Keep databases, WAL files, configurations, transcripts, private schedules and billing records out of public reports.
 - **Understand the model.** Farpoint uses scaled planetary systems and bounded physical and economic models. It is not flight-certification software. See [propagation assumptions](EXPEDITION.md#operator-generator-and-propagation-envelope) and [verification limits](EXPEDITION.md#release-checks-and-limits).
+
+The guides and fixtures retain the original build IDs. The corresponding public sources are [Endurance `7de6e865e3`](https://github.com/tachyon-beep/farpoint-expedition/tree/21a5993691e449899862fc6c143c596941640ffc), [Expedition `5ca1856`](https://github.com/tachyon-beep/farpoint-expedition/tree/352aeea4501684816eac6429d04019abc1df5883) and [the Tern flight `dbbbe63`](https://github.com/tachyon-beep/farpoint-expedition/tree/6bd3d58cb3345887f52e47aefd2194d321bfd54b). Public history omits a retired study’s private schedule details and artifact paths.
 
 ## Development and distribution
 

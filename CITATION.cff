@@ -6,6 +6,8 @@ authors:
   - family-names: Morrissey
     given-names: John
 version: 1.0.0
+repository-code: "https://github.com/tachyon-beep/farpoint-expedition"
+url: "https://tachyon-beep.github.io/farpoint-expedition/"
 license: Apache-2.0
 keywords:
   - spaceflight

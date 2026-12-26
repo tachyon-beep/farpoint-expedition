@@ -186,11 +186,13 @@
   <details id="run">
     <summary>Reproduce the flight</summary>
     <p>This is a recorded sandbox run, not a live simulator. An authored pilot flew through MCP without an LLM. Each step shows one committed revision and the reads that followed it. Playback advances one revision at a time, not at a constant simulation speed. Positions on the illustration are schematic.</p>
-    <p>From the project root with Node.js 24.2+:</p>
-    <pre>npm ci
+    <p>Use Node.js 24.2+ and the <a href="https://github.com/tachyon-beep/farpoint-expedition">Farpoint Expedition source on GitHub</a>:</p>
+    <pre>git clone https://github.com/tachyon-beep/farpoint-expedition.git
+cd farpoint-expedition
+npm ci
 npm run demo</pre>
     <p id="proof"></p>
-    <p>Source <code>dbbbe63</code> · Expedition sandbox · seed 42 · Node 24.24.0 on Linux x64. For each revision the recorder pairs the operator’s physical state with the latest Tern position snapshot delivered to the pilot. Separate science, command or inspection receipts may have arrived more recently. See <code>ops/expedition/rehearsal.ts</code> for the pilot and <code>README.md</code> for the full observer.</p>
+    <p><a href="https://github.com/tachyon-beep/farpoint-expedition/tree/6bd3d58cb3345887f52e47aefd2194d321bfd54b">Source build dbbbe63</a> · Expedition sandbox · seed 42 · Node 24.24.0 on Linux x64. For each revision the recorder pairs the operator’s physical state with the latest Tern position snapshot delivered to the pilot. Separate science, command or inspection receipts may have arrived more recently. See <a href="https://github.com/tachyon-beep/farpoint-expedition/blob/main/ops/expedition/rehearsal.ts">the pilot code</a> and <a href="https://github.com/tachyon-beep/farpoint-expedition#run-the-demo">observer instructions</a>.</p>
   </details>
 </main>
 <footer><span>Farpoint · Expedition</span><span>© 2026 John Morrissey · Apache-2.0</span></footer>
