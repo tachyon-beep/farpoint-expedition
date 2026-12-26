@@ -4,6 +4,7 @@ import type { FrontierAction, Operations, PowerView } from './frontier.ts'
 import { add, clamp, DEG, dot, norm, scale, sub } from './math.ts'
 import type { Run } from './missions.ts'
 import { bodies, elements, ephemeris, propagate } from './orbit.ts'
+import { count as modules } from './program.ts'
 import type { Flight, Vec } from './types.ts'
 
 const TAU = 2 * Math.PI
@@ -120,7 +121,11 @@ function integrate(f: Flight, p: Operations, draw: number, offset: number, durat
 }
 
 export function tickPower(run: Run, dt: number): void {
-  const p = run.frontier!.power, f = run.flight, b = bodies[f.body]
+  advancePower(run.flight, run.frontier!.power, dt)
+}
+
+export function advancePower(f: Flight, p: Operations, dt: number): void {
+  const b = bodies[f.body]
   if (p.arrays === 'tracking' && b.atmosphere && norm(f.r) < b.radius + b.atmosphere && telemetry(f).q > arrayLimit) {
     p.arrays = 'broken'
     event(f, 'Solar arrays torn away · dynamic pressure exceeded 4 kPa')
@@ -210,8 +215,15 @@ function contact(run: Run) {
   if (Number.isFinite(direct.distance)) return { link: direct.label, latency: direct.distance / lightSpeed }
   // Only search the relay graph during a direct blackout. Dijkstra's weights are
   // physical path lengths, including the last leg to a rotating ground antenna.
-  const nodes = run.frontier!.fleet.probes.filter(p => p.kind === 'relay' && p.status === 'orbiting')
-    .map(probe => ({ probe, distance: range(f, probe, t), path: probe.id, done: false }))
+  const nodes: { id: string; probe: Radio; distance: number; path: string; done: boolean }[] = []
+  for (const p of run.frontier!.fleet.probes) {
+    if (p.kind === 'relay' && p.status === 'orbiting') nodes.push({ id: p.id, probe: p, distance: range(f, p, t), path: p.id, done: false })
+  }
+  if (run.universe) for (const { ship, flight: receiver, power } of run.universe.others) {
+    if (!power.outage && receiver.status === 'flying' && modules(receiver, 'relay')) {
+      nodes.push({ id: ship.id, probe: receiver, distance: range(f, receiver, t), path: ship.id, done: false })
+    }
+  }
   let best = Infinity, link: string | null = null
   for (;;) {
     let next: typeof nodes[number] | undefined
@@ -223,7 +235,7 @@ function contact(run: Run) {
     for (const n of nodes) {
       if (n.done || n.distance <= next.distance) continue
       const d = next.distance + range(next.probe, n.probe, t)
-      if (d < n.distance) { n.distance = d; n.path = `${next.path} → ${n.probe.id}` }
+      if (d < n.distance) { n.distance = d; n.path = `${next.path} → ${n.id}` }
     }
   }
   return { link, latency: link ? best / lightSpeed : null }

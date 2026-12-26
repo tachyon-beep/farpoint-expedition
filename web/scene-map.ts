@@ -110,10 +110,14 @@ export function orbitChart() {
       if (focus==='station' && !station) select('local')
       const rendezvous=focus==='station' && station
       const parent=home.parent && bodies[home.parent]
-      const primary=focus==='moons' ? (parent && parent.parent ? parent : home) : focus==='system' ? bodies.sol : bodies[focus] ?? home
+      const program=view.universe
+      const tracked=focus.startsWith('craft:') ? program?.ships.find(p=>p.id===focus.slice(6) && !p.linked && p.status!=='destroyed') : undefined
+      if (!tracked && focus.startsWith('craft:')) select('local')
+      const primary=tracked ? bodies[tracked.body] : focus==='moons' ? (parent && parent.parent ? parent : home) : focus==='system' ? bodies.sol : bodies[focus] ?? home
       const all=Object.values(bodies), children=all.filter(b=>b.parent===primary.id)
       let extent=primary.radius*1.25
       if (focus==='local') extent=Math.max(extent,norm(f.r),Math.min(home.soi,(orbit.apoapsis ?? 0)+home.radius))
+      else if (tracked) extent=Math.max(extent,norm(tracked.r),Math.min(primary.soi,(tracked.orbit.apoapsis ?? 0)+primary.radius))
       else if (rendezvous) extent=Math.max(22,rendezvous.distance*.72)
       else for (const child of children) extent=Math.max(extent,child.distance+child.radius)
       const ppm=.386*Math.min(w,h)*zoom/extent
@@ -162,16 +166,33 @@ export function orbitChart() {
         }
         bodiesOnScreen.push({body:child,p,r})
       }
-      let current:Body=home, vessel=f.r
-      while (current!==primary && current.parent) {
-        vessel=add(vessel,ephemeris(current.id,f.t).r);current=bodies[current.parent]
+      const locate=(body:Body,r:Vec)=>{
+        while (body!==primary && body.parent) {
+          r=add(r,ephemeris(body.id,f.t).r);body=bodies[body.parent]
+        }
+        return body===primary ? relative(r) : null
       }
-      if (current===primary) markers.push({point:relative(vessel),text:f.design.name.toUpperCase(),id:'local',color:mint,radius:9,kind:'ship'})
+      const vessel=locate(home,f.r)
+      if (vessel) markers.push({point:vessel,text:f.design.name.toUpperCase(),id:'local',color:mint,radius:9,kind:'ship'})
       const arcs=home===primary && f.status==='flying'?conic(f,home,orbit.apoapsis,orbit.periapsis,relative,nodes):[]
       const fleet=view.frontier?.fleet
-      const path=station && !fleet?.target && home===primary?ring(station):null
-      if (station && home===primary) markers.push({point:relative(station.r),text:`${station.name.toUpperCase()} · ${lengthLabel(station.distance)}`,color:orange,radius:8,id:'station',kind:'station'})
+      const path=station && !fleet?.target && !program?.target && home===primary?ring(station):null
+      if (station && !program?.target && home===primary) markers.push({point:relative(station.r),text:`${station.name.toUpperCase()} · ${lengthLabel(station.distance)}`,color:orange,radius:8,id:'station',kind:'station'})
       const tracks: { arcs: Point[][]; color: string }[]=[]
+      if (program) for (const ship of program.ships) {
+        if (ship.linked || ship.status==='destroyed') continue
+        const point=locate(bodies[ship.body],ship.r)
+        if (!point) continue
+        const target=program.target===ship.id
+        const color=target ? orange : ship.distress ? '#ff9199' : ship===tracked ? ivory : '#c7aeff'
+        const details=target && ship.range!==null ? ` · ${lengthLabel(ship.range)}` : ''
+        markers.push({point,text:`${ship.id} ${ship.name.toUpperCase()}${details}`,color,radius:7,kind:'station',
+          id:target && station && primary===home ? 'station' : `craft:${ship.id}`})
+        if (ship.body===primary.id && ship.status==='flying') {
+          const o=ship.orbit
+          tracks.push({arcs:conic(ship,primary,o.apoapsis,o.periapsis,relative,ship===tracked?nodes:[]),color})
+        }
+      }
       if (fleet) for (const p of fleet.probes) {
         if (p.body!==primary.id || p.status!=='orbiting') continue
         const picked=p.id===fleet.target, o=elements(p,primary)
@@ -209,7 +230,7 @@ export function orbitChart() {
       ctx.strokeStyle='#b1c5d5';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(left,36);ctx.lineTo(left,41);ctx.lineTo(w-22,41);ctx.lineTo(w-22,36);ctx.stroke()
       ctx.textAlign='right';ctx.fillStyle='#cadce9';ctx.fillText(lengthLabel(distance),w-22,25)
       ctx.restore()
-      return rendezvous ? 'Rendezvous' : primary.name
+      return rendezvous ? 'Rendezvous' : tracked ? `${primary.name} · ${tracked.id}` : primary.name
     },
   }
 }

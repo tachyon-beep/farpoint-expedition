@@ -8,15 +8,19 @@ import { flySchema, forkSchema, idSchema, newSchema, revisionSchema } from './si
 import { catalog, view } from './sim/missions.ts'
 import { bodyPlan } from './sim/planning.ts'
 import { rendezvousPlan } from './sim/prediction.ts'
+import { intercept } from './sim/intercept.ts'
 
 const web = resolve(import.meta.dirname, 'web')
-const [bundle, html, css] = await Promise.all([
+const [bundle, html, css, program, yard] = await Promise.all([
   build({ entryPoints: [resolve(web, 'app.ts')], bundle: true, minify: true, format: 'esm', target: 'es2022', write: false }),
   readFile(resolve(web, 'index.html')), readFile(resolve(web, 'style.css')),
+  readFile(resolve(web, 'program.css')), readFile(resolve(web, 'yard.css')),
 ])
 const files: Record<string, [string, Uint8Array]> = {
   '/': ['text/html', html],
   '/style.css': ['text/css', css],
+  '/program.css': ['text/css', program],
+  '/yard.css': ['text/css', yard],
   '/app.js': ['text/javascript', bundle.outputFiles[0].contents],
 }
 const db = new Ledger()
@@ -51,11 +55,11 @@ async function api(req: IncomingMessage, url: URL) {
     case 'POST /api/new': return db.create(newSchema.parse(await payload(req)), 'cockpit')
     case 'POST /api/fly': return db.fly(flySchema.parse(await payload(req)), 'cockpit')
     case 'POST /api/rendezvous': {
-      const args = forkSchema.extend({ seconds: z.number().min(20).max(350) }).parse(await payload(req))
+      const args = forkSchema.extend({ seconds: z.number().min(20).max(350).optional() }).parse(await payload(req))
       if (db.trial(args.id)) throw new Error('Planning disabled during evaluation')
       const run = db.get(args.id)
       if (run.revision !== args.revision) throw new Conflict('Flight changed; reload before planning.')
-      return rendezvousPlan(run, args.seconds)
+      return run.universe?.target && !args.seconds ? intercept(run) : rendezvousPlan(run, args.seconds)
     }
     case 'POST /api/transfer': {
       const args = forkSchema.extend({ target: z.string().max(40), periapsis: z.number().min(0) }).parse(await payload(req))

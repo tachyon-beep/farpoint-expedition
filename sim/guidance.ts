@@ -1,18 +1,20 @@
 import type { Clock } from './clock.ts'
 import { weather } from './environment.ts'
-import { engines, event, SLEW_RATE, stage, telemetry } from './flight.ts'
+import { DRY, engines, event, SLEW_RATE, stage, telemetry } from './flight.ts'
 import { add, clamp, cross, DEG, dot, G0, norm, scale, sub, unit } from './math.ts'
 import { bodies, elements, propagate } from './orbit.ts'
+import { engineFactor } from './rig.ts'
 import type { Action, Flight, State, Vec } from './types.ts'
 
 type Burn = Extract<Action, { op: 'burn' }>
 
 function duration(f: Flight, dv: number, throttle: number) {
   const s = f.stages[0]
-  if (!s?.fuel) throw new Error('No active engine with fuel. Stage first.')
+  const factor = engineFactor(f)
+  if (!(s?.fuel > DRY) || !factor) throw new Error('No active engine with fuel. Stage first.')
   const engine = engines[s.engine]
   const ve = engine.isp * G0
-  const flow = engine.thrust * s.engines * throttle / ve
+  const flow = engine.thrust * s.engines * factor * throttle / ve
   return -telemetry(f).mass * Math.expm1(-dv / ve) / flow
 }
 
@@ -34,6 +36,7 @@ export function burn(clock: Clock, command: Burn) {
   if (dv > telemetry(f).stageDeltaV + 1e-6) throw new Error('Burn exceeds active stage delta-v. Split it and stage.')
   const throttle = command.throttle ?? 1
   const seconds = duration(f, dv, throttle)
+  const factor = engineFactor(f)
   if (seconds > clock.remaining * .1) throw new Error('Burn too long. Increase throttle or split the maneuver.')
   let wait = command.delay ?? 0
   let target = vector(propagate(f, b.mu, wait + seconds / 2), command)
@@ -51,18 +54,19 @@ export function burn(clock: Clock, command: Burn) {
   event(f, `Node ignition · ${dv.toFixed(2)} m/s`)
   f.controls.throttle = throttle
   const end = f.t + seconds
-  while (end - f.t > 1e-8 && f.status === 'flying' && f.stages[0].fuel > 0) {
+  while (end - f.t > 1e-8 && f.status === 'flying' && f.stages[0].fuel > DRY && engineFactor(f) === factor) {
     clock.tick(Math.min(.1, end - f.t), target)
   }
   f.controls.throttle = 0
-  if (f.status === 'flying') event(f, 'Node complete · engine cutoff')
+  if (f.status === 'flying') event(f, engineFactor(f) === factor ? 'Node complete · engine cutoff' : 'Node interrupted · engine failure')
 }
 
 function nextEngine(f: Flight) {
-  if (!f.stages[0]?.fuel && f.stages.length > 1) stage(f)
-  if (f.stages[0]?.fuel) return true
+  if (f.stages.length > 1 && f.stages[0].fuel <= DRY) stage(f)
+  const fueled = f.stages[0]?.fuel > DRY
+  if (fueled && engineFactor(f)) return true
   f.controls.throttle = 0
-  event(f, 'Guidance ended · propellant exhausted')
+  event(f, fueled ? 'Guidance ended · engine failure' : 'Guidance ended · propellant exhausted')
   return false
 }
 

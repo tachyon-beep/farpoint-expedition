@@ -2,6 +2,7 @@ import type { Action, Catalog, Mode, View } from '../sim/types.ts'
 import { createScene } from './scene.ts'
 import { createAtlas } from './atlas.ts'
 import { createOperations } from './ui-operations.ts'
+import { createProgram } from './ui-program.ts'
 import { button, clock, controls, dialog, distance, el, escape, guidance, input, instruments, integer, list, mission, pilot, select, speed, systems, text, throttle } from './ui-instruments.ts'
 import { forecast, planAction, planFields, resetPlan, suggestTransfer, updateBudget } from './ui-planner.ts'
 import { workshop } from './ui-workshop.ts'
@@ -39,6 +40,7 @@ let catalog: Catalog
 const scene = createScene(el('scene'))
 const atlas = createAtlas(el('ground'))
 const operations = createOperations(el('ops'), send)
+const program = createProgram(el('fleet'), send)
 let live: View & { trial?: { attemptsLeft: number; previewsLeft: number } }
 let activeTab = 'pilot'
 let camera: 'flight' | 'map' | 'atlas' = 'flight'
@@ -85,6 +87,7 @@ function setCamera(mode: typeof camera) {
 function lockControls() {
   const frozen = !live || !!prediction || busy || watching || live.outcome === 'failed'
   if (activeTab === 'ops' && live) operations.update(live, catalog, frozen)
+  if (activeTab === 'fleet' && live?.universe) program.update(live, catalog, frozen)
   for (const node of document.querySelectorAll<HTMLInputElement>('[data-fly]')) {
     node.disabled = frozen || ((live.docked || !!live.frontier?.power.outage) && node.id === 'manual')
   }
@@ -126,6 +129,8 @@ function draw(next: View, fresh = false) {
     if (location.search) history.replaceState(null, '', location.pathname)
   }
   mission(live, prev)
+  el('fleet-tab').hidden = !live.universe
+  if (!fresh && live.universe && (prev?.universe?.active.id !== live.universe.active.id || prev.universe.target !== live.universe.target)) resetPlan(live)
   instruments(live, catalog)
   pilot(live, catalog, prev)
   if (!queued) controls(live)
@@ -135,7 +140,7 @@ function draw(next: View, fresh = false) {
   display(live)
   if (playing && prev) {
     const spent = prev.flight.stages[0]?.fuel && !live.flight.stages[0]?.fuel && prev.flight.stages.length === live.flight.stages.length
-    if (spent || live.outcome === 'failed' || live.frontier?.power.brownouts !== prev.frontier?.power.brownouts ||
+    if (spent || live.flight.status === 'destroyed' || live.outcome === 'failed' || live.frontier?.power.brownouts !== prev.frontier?.power.brownouts ||
       (prev.flight.status === 'flying' && live.flight.status === 'landed') || prev.flight.body !== live.flight.body) {
       pause()
       if (spent) notify('Stage empty · time paused')
@@ -164,7 +169,7 @@ function tab(name: string) {
     el(node.dataset.tab!).hidden = name !== node.dataset.tab
   }
   activeTab = name
-  if (name === 'ops') lockControls()
+  if (name === 'ops' || name === 'fleet') lockControls()
   if (name === 'systems') systems(live, catalog)
   if (name === 'plan') {
     pause()
@@ -244,7 +249,7 @@ async function preview() {
     let actions: Action[]
     if (maneuver === 'transfer' || maneuver === 'rendezvous') {
       const request = maneuver === 'transfer' ? { target: select('body-target').value, periapsis: input('approach').valueAsNumber * 1000 }
-        : { seconds: input('intercept').valueAsNumber }
+        : live.universe?.target ? {} : { seconds: input('intercept').valueAsNumber }
       actions = (await api<{ actions: Action[] }>(maneuver, { id, revision, ...request })).actions
     } else if (maneuver === 'program') {
       actions = JSON.parse(el<HTMLTextAreaElement>('program').value)
@@ -319,7 +324,9 @@ async function report() {
       ['Propellant transferred', `${integer(x.fleet.transferred)} kg`]])}` : ''
     const actors = r.participants.map(p => `<h2>${escape(p.actor)}</h2>${list([['Batches', integer(p.batches)], ['Actions', integer(p.actions)], ['Guided maneuvers', integer(p.guided)]])}`)
     const tools = r.tools.map(t => `<div><h2>${escape(t.actor)} · ${escape(t.tool)}</h2><p>${integer(t.requests)} requests · ${integer(t.errors)} errors · ${integer(t.elapsedMs)} ms</p></div>`)
-    el('report-data').innerHTML = overview + resources + actors.join('') + (tools.length ? `<h2>MCP activity</h2>${tools.join('')}` : '')
+    const u = live.universe
+    const fleet = u ? `<h2>Space program</h2>${list([['Launches',String(u.launches)],['Vessels',String(u.ships.length)],['Lost ships',String(u.losses.length)],['Captures',String(u.captures)],['Transfers',String(u.exchanged)],['Repairs',String(u.repairs)],['Station time',clock(u.stationSeconds)]])}` : ''
+    el('report-data').innerHTML = overview + fleet + resources + actors.join('') + (tools.length ? `<h2>MCP activity</h2>${tools.join('')}` : '')
   } catch (error) {
     text('report-data', (error as Error).message)
   }
@@ -399,8 +406,8 @@ async function manageRuns() {
 }
 
 function setup() {
-  const configure = workshop(catalog, (scenario, design, assists, seed, frontier) => {
-    void changeRun(() => api<View>('new', { scenario, design, assists, seed, frontier }))
+  const configure = workshop(catalog, (scenario, design, assists, seed, frontier, payloads) => {
+    void changeRun(() => api<View>('new', { scenario, design, assists, seed, frontier, payloads }))
   })
   for (const close of document.querySelectorAll<HTMLButtonElement>('[data-close]')) close.onclick = () => close.closest('dialog')!.close()
   for (const popup of document.querySelectorAll('dialog')) popup.onclose = () => popup.querySelector('.dialog-error')?.remove()

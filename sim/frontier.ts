@@ -11,6 +11,7 @@ export interface Weather {
 }
 export interface Probe extends State {
   deployedAt: number
+  carrier?: string
   id: string; kind: 'relay' | 'surveyor' | 'tanker'; body: string; t: number; mass: number
   fuel: number; status: 'orbiting' | 'lost' | 'recovered'; deltaV: number
 }

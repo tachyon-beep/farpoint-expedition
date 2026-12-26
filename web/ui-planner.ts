@@ -45,6 +45,11 @@ export function planFields(v: View) {
       break
     }
     case 'rendezvous':
+      if (v.universe?.target) {
+        fields.innerHTML = ''
+        text('plan-help', `Match ${v.universe.target} with finite burns and up to 24 phasing orbits. From a pad or airless surface, includes guided ascent. Requires near-circular, aligned orbits. Capture separately.`)
+        break
+      }
       fields.innerHTML = field('intercept', 'Time to intercept (s)', 60, 20, 350)
       text('plan-help', v.station ? `Approach ${v.station.name} and match velocity with finite burns. Start in vacuum within 10 km. Capture separately.` : 'Select an active probe in Ops or fly a mission with Waystation.')
       break
@@ -62,7 +67,7 @@ export function planFields(v: View) {
       fields.innerHTML = choice('body-target', 'Destination', Object.fromEntries(targets.map(b => [b.id, b.name]))) +
         field('approach', 'Target periapsis (km)', 50, 0, 1e9)
       const target = select('body-target')
-      if (here.id === 'haven') target.value = v.mission.id === 'vesper' ? 'vesper' : 'lune'
+      if (here.id === 'haven') target.value = ['vesper','foundry'].includes(v.mission.id) ? 'vesper' : 'lune'
       const setApproach = () => {
         const dest = bodies[target.value]
         if (dest) input('approach').value = String(dest.atmosphere / 1000 + 50)

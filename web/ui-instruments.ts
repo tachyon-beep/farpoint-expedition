@@ -122,12 +122,21 @@ export function guidance(v: View, catalog: Catalog) {
   return 'circularize'
 }
 
+export function dockReason(v: View, ship: NonNullable<View['universe']>['ships'][number]) {
+  if (!v.universe!.ports || !ship.ports) return 'Both ships need a free port.'
+  if (ship.range === null || ship.speed === null) return 'Enter the same body frame.'
+  if (ship.status !== v.flight.status || ship.status === 'pad') return 'Both ships must be in flight or both landed.'
+  if (ship.range > 10 || ship.speed > 1) return 'Dock within 10 m at ≤1 m/s. Use Rendezvous in Plan.'
+  return ''
+}
+
 export function pilot(v: View, catalog: Catalog, prev?: View) {
   const { flight: f, telemetry: t } = v, s = f.stages[0]
   const grounded = f.status === 'pad' || f.status === 'landed'
+  const partner = v.universe?.ships.find(ship => ship.id === v.universe?.target)
   const guide = guidance(v, catalog)
   const fuel = s ? s.fuel / s.capacity : 0
-  if (v.id !== prev?.id || prev.flight.stages.length !== f.stages.length) {
+  if (v.id !== prev?.id || prev.flight.stages.length !== f.stages.length || v.universe?.active.id !== prev.universe?.active.id) {
     el('schematic').innerHTML = schematic(v)
     text('ship-name', f.design.name)
     el('ship-name').title = f.design.name
@@ -146,10 +155,13 @@ export function pilot(v: View, catalog: Catalog, prev?: View) {
   text('launch-label', f.status === 'landed' ? 'Lift off' : 'Launch')
   if (guide) text('guided-label', { ascent: 'Auto ascent', circularize: 'Circularize', land: 'Auto land' }[guide])
   let hint = ''
-  if (f.status === 'destroyed') hint = `${f.events.at(-1)?.text ?? 'Vehicle lost'}. Fork an earlier revision in Runs to try again.`
+  if (f.status === 'destroyed') hint = v.universe && !v.frontier?.failure ? 'Vehicle lost. Open Fleet to switch ships or launch another.' : `${f.events.at(-1)?.text ?? 'Vehicle lost'}. Fork an earlier revision in Runs to try again.`
   else if (v.frontier?.failure) hint = `${v.frontier.failure}. Fork an earlier revision in Runs.`
   else if (v.frontier?.power.outage) hint = 'Bus offline. Open Ops to enable economy and deploy solar arrays, then advance to sunlight.'
   else if (v.frontier && v.frontier.power.charge < 60) hint = 'Low charge. Open Ops to adjust the power budget before advancing time.'
+  else if (v.universe && !t.thrust && s?.fuel) hint = 'No engine response. Inspect the vehicle in Fleet.'
+  else if (v.universe && f.status === 'landed') hint = 'Open Fleet for surface operations, exploration and production.'
+  else if (partner?.linked) hint = 'Connected. Use Fleet to move crew, samples or stores, or release the other ship.'
   else if (v.docked) hint = v.frontier ? 'Docked. Open Ops → Fleet & service to refuel.' : 'Docked at the station. Undock before maneuvering.'
   else if (f.status === 'landed') hint = 'Touchdown confirmed. Collect a surface sample for transmission.'
   else if (s && !s.fuel) hint = `Stage empty. ${f.stages.length > 1 ? 'Stage to engage the next engine.' : 'Jettison for capsule entry.'}`
@@ -167,7 +179,7 @@ export function pilot(v: View, catalog: Catalog, prev?: View) {
   const chute = f.design.chutes === 0 ? 'No chute' : { packed: 'Arm chute', armed: 'Armed', open: 'Deployed', cut: 'Chute cut' }[f.chute]
   text('chute-label', chute)
   button('chute').disabled = !f.design.chutes || f.chute !== 'packed'
-  el('dock').hidden = !v.station || !!v.frontier?.fleet.target
+  el('dock').hidden = !v.station || !!v.frontier?.fleet.target || !!partner && (partner.linked || !!dockReason(v,partner) || !!v.frontier?.power.outage)
   text('dock', v.docked ? 'Undock' : 'Dock')
   el('sample').hidden = f.status !== 'landed' || v.samples.includes(f.body)
   el('transmit').hidden = !v.samples.length || v.docked

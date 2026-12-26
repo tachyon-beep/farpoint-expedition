@@ -1,6 +1,8 @@
 import { drift, event, step, telemetry } from './flight.ts'
 import { weather } from './environment.ts'
 import { tickFleet } from './fleet.ts'
+import { tickUniverse } from './universe.ts'
+import { engineFactor } from './rig.ts'
 import { tickPower, powerView, sunlight } from './operations.ts'
 import { siteFix } from './navigation.ts'
 import { dot, norm } from './math.ts'
@@ -14,7 +16,7 @@ const epsilon = 1e-7
 
 function freeFall(f: Flight) {
   const b = bodies[f.body]
-  return f.status === 'flying' && norm(f.r) - b.radius >= b.atmosphere && !(f.controls.throttle && f.stages[0]?.fuel)
+  return f.status === 'flying' && norm(f.r) - b.radius >= b.atmosphere && !(f.controls.throttle && f.stages[0]?.fuel && (!f.rig || engineFactor(f)))
 }
 
 // Bound a coast to the next monotonic leg, then localize altitude crossings to a microsecond.
@@ -88,7 +90,8 @@ export class Clock {
     if (--this.remaining < 0) throw new Error('Step budget exceeded. Split the plan into shorter intervals.')
     const old = f.body, before = f.t, x = this.run.frontier
     const outages = x?.power.brownouts
-    const firing = f.controls.throttle > 0 && !!f.stages[0]?.fuel
+    const firing = f.controls.throttle > 0 && !!f.stages[0]?.fuel && (!f.rig || engineFactor(f)>0)
+    const status = f.status
     if (x?.deadline && before < x.deadline) seconds = Math.min(seconds, x.deadline - before)
     if (x?.power.outage) target = f.axis
     if (freeFall(f)) drift(f, seconds, target)
@@ -98,6 +101,12 @@ export class Clock {
       if (x.fleet.probes.length) tickFleet(this.run)
     }
     if (f.status === 'flying' && patch(f)) event(f, `Gravity transfer · ${bodies[old].name} → ${bodies[f.body].name}`)
+    const u = this.run.universe
+    if (u) {
+      if (f.status === 'landed' && status === 'flying') u.landed.push(`${u.active.id}:${f.body}`)
+      if (f.status === 'flying' && (status === 'pad' || status === 'landed')) u.liftoffs.push(`${u.active.id}:${f.body}`)
+      tickUniverse(this.run,f.t-before)
+    }
     if (this.run.docked) {
       const depot = station(this.run)!
       f.r = depot.r

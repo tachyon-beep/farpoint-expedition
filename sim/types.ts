@@ -1,4 +1,6 @@
 import type { Environment, FrontierAction, FrontierView, Site, StopEvent } from './frontier.ts'
+import type { Build, ProgramAction, ProgramView } from './program.ts'
+import type { Rig } from './rig.ts'
 // All vectors are body-centred inertial, +Z north. SI units; angles in degrees.
 export type Vec = [number, number, number]
 export interface State { r: Vec; v: Vec }
@@ -13,6 +15,7 @@ export interface Orbit {
 }
 export interface StageSpec { engine: string; engines: number; tank: string; tanks: number }
 export interface Design {
+  build?: Build
   name: string; payload: number; shield: boolean; legs: boolean; chutes: number
   stages: StageSpec[] // firing order
 }
@@ -20,6 +23,7 @@ export interface Stage extends StageSpec { fuel: number; capacity: number; dry: 
 export type Mode = 'pitch' | 'prograde' | 'retrograde' | 'normal' | 'antinormal' | 'radial' | 'inward' | 'surfaceRetrograde' | 'hold'
 export interface Controls { throttle: number; mode: Mode; pitch: number; heading: number }
 export interface Flight extends State {
+  rig?: Rig
   env?: Environment
   t: number; body: string; design: Design; stages: Stage[]; controls: Controls; axis: Vec
   status: 'pad' | 'flying' | 'landed' | 'destroyed'; chute: 'packed' | 'armed' | 'open' | 'cut'
@@ -34,6 +38,7 @@ export interface Telemetry {
   orbit: Orbit
 }
 export type Action =
+  | ProgramAction
   | FrontierAction
   | { op: 'control'; throttle?: number; mode?: Mode; pitch?: number; heading?: number }
   | { op: 'advance'; seconds: number; until?: 'apoapsis' | 'periapsis' | 'soi' | 'empty' | 'altitudeAbove' | 'altitudeBelow' | 'apoapsisAbove' | 'touchdown' | StopEvent; value?: number; stopOnTimeout?: boolean }
@@ -48,12 +53,13 @@ export interface Goal { text: string; achieved: boolean }
 export interface Mission { id: string; name: string; brief: string; goals: Goal[] }
 export interface Station extends State { name: string; distance: number; relativeSpeed: number }
 export interface View {
+  universe?: ProgramView
   frontier?: FrontierView
   id: string; revision: number; flight: Flight; telemetry: Telemetry; mission: Mission; score: number
   outcome: 'active' | 'success' | 'failed'; station: Station | null; docked: boolean; samples: string[]
   calls: number; assists: boolean
 }
-export interface Scenario { id: string; name: string; brief: string; design: string; start: string; frontier?: boolean; deadline?: number; budget?: number; site?: Site }
+export interface Scenario { id: string; name: string; brief: string; design: string; start: string; frontier?: boolean; deadline?: number; budget?: number; site?: Site; program?: boolean; payloads?: string[] }
 export interface Catalog {
   scenarios: Scenario[]; bodies: Record<string, Body>; designs: Record<string, Design>
   engines: Record<string, { name: string; mass: number; thrust: number; isp: number; seaIsp: number }>

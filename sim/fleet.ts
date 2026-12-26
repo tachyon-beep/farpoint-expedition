@@ -20,7 +20,9 @@ function remainingPayload(run: Run) {
   let kg = run.flight.design.payload
   // Pre-existing targets were never in the bay. Recovered hardware comes
   // back as cargo, not as a fresh deployment kit or replenished propellant.
-  for (const p of run.frontier!.fleet.probes) if (p.deployedAt >= 0) kg -= hardware[p.kind].mass
+  for (const p of run.frontier!.fleet.probes) {
+    if (p.deployedAt >= 0 && p.carrier === run.universe?.active.id) kg -= hardware[p.kind].mass
+  }
   return kg
 }
 
@@ -106,7 +108,7 @@ function deploy(run: Run, kind: Probe['kind'], speed = 1) {
   f.v = sub(f.v, scale(separation, kit.mass / mass(f)))
   f.env!.released += kit.mass
   const id = `${kind}-${++fleet.deployed}`
-  fleet.probes.push({ ...kit, kind, id, r: [...f.r], v: add(f.v, separation), body: f.body, t: f.t,
+  fleet.probes.push({ ...kit, kind, id, carrier: run.universe?.active.id, r: [...f.r], v: add(f.v, separation), body: f.body, t: f.t,
     deployedAt: f.t, status: 'orbiting', deltaV: reserve(kit.mass, kit.fuel) })
   event(f, `Deployed ${id} · ${speed} m/s separation`)
 }

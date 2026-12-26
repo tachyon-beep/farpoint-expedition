@@ -79,7 +79,7 @@ export class Ledger {
   }
 
   create(args: z.infer<typeof newSchema>, actor: string) {
-    const run = start(randomBytes(8).toString('hex'), args.scenario, args.design, args.assists, args.seed, args.frontier)
+    const run = start(randomBytes(8).toString('hex'), args.scenario, args.design, args.assists, args.seed, args.frontier, args.payloads)
     return this.save(run, actor, [])
   }
 
@@ -88,6 +88,7 @@ export class Ledger {
   }
 
   reserve(scenario: string, seed: number, attempts: number, previews: number, frontier = false) {
+    if (scenario === 'darkstar' && previews) throw new Error('Blind trials require zero previews')
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const { id } = this.create({ scenario, seed, assists: false, frontier }, 'evaluator')
@@ -111,6 +112,7 @@ export class Ledger {
     if (args.revision !== run.revision) throw new Conflict(`Revision conflict. Current revision ${run.revision}; read telemetry and replan.`)
     if (this.trial(args.id)) {
       if (trialId !== args.id) throw new Error('Read-only trial. Use the assigned MCP process to fly.')
+      if (run.radio && !run.milestones.includes(false)) throw new Error('Evaluation complete')
       const previews = args.preview ? 1 : 0
       const reserved = this.db.prepare(`UPDATE trials SET attemptsLeft=attemptsLeft-1, previewsLeft=previewsLeft-?
         WHERE id=? AND attemptsLeft>0 AND previewsLeft>=?`).run(previews, args.id, previews)
@@ -159,7 +161,8 @@ export class Ledger {
     return {
       id, revision: run.revision, initial, trial: this.trial(id), seed: run.seed, assists: run.assists, vehicle: run.flight.design,
       mission: v.mission, outcome: v.outcome, score: v.score, status: run.flight.status, body: run.flight.body,
-      seconds: run.flight.t, deltaVSpent: run.flight.expended, deltaVRemaining: v.telemetry.deltaV,
+      seconds: run.flight.t, deltaVSpent: run.flight.expended + (run.universe?.others.reduce((spent,s)=>spent+s.flight.expended,0) ?? 0), deltaVRemaining: v.telemetry.deltaV,
+      universe: v.universe, radio: run.radio,
       peakG: run.flight.peakG, peakHeat: run.flight.peakHeat, peakQ: run.flight.peakQ, participants, tools, milestones,
       handoffs: this.db.prepare('SELECT actor, count(*) AS notes FROM handoffs WHERE id=? GROUP BY actor').all(id),
       frontier: x && { cost: x.cost, budget: x.budget, deadline: x.deadline, failure: x.failure, damaged: run.flight.env!.damaged,

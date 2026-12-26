@@ -17,13 +17,14 @@ if (id === '--help') {
   node evaluate.ts config TRIAL_ID [ACTOR]       Print a restricted client entry per team member
   node evaluate.ts                               List recent flights
   node evaluate.ts ID                            Replay and compare every revision, then report score
+  node benchmark.ts --help                       Run matched blind trials across pilots and teams
 
 Share one FARPOINT_DB file for cockpit, MCP and CLI (default .farpoint/flights.db).
 For trials give the model only the restricted MCP connection. Each fly batch costs one
 attempt, even if rejected by the simulator. Previews also spend one preview credit.
 Read the handbook via mission_catalog section manual. Watch live at /?watch=ID.
 
-${catalog.scenarios.map(c => c.id.padEnd(14) + (c.frontier ? '[Frontier] ' : '') + c.brief).join('\n')}`)
+${catalog.scenarios.map(c => c.id.padEnd(14) + (c.program ? '[Program] ' : c.frontier ? '[Frontier] ' : '') + c.brief).join('\n')}`)
 } else if (id === 'config') {
   const [, , , trial, actor = 'pilot'] = process.argv
   if (trial && !db.trial(trial)) throw new Error('Expected a trial id from evaluate.ts new')
@@ -34,7 +35,7 @@ ${catalog.scenarios.map(c => c.id.padEnd(14) + (c.frontier ? '[Frontier] ' : '')
   } } }, null, 2))
 } else if (id === 'new') {
   const flags = process.argv.slice(3)
-  const [scenario = 'academy', seed = '0', attempts = '40', previews = '5'] = flags.filter(x => x !== '--frontier')
+  const [scenario = 'academy', seed = '0', attempts = '40', previews = scenario === 'darkstar' ? '0' : '5'] = flags.filter(x => x !== '--frontier')
   const valid = (arg: string, min: number, max: number) => Number.isInteger(+arg) && +arg >= min && +arg <= max
   if (!valid(seed, 0, 0xffffffff) || !valid(attempts, 1, 10_000) || !valid(previews, 0, +attempts)) {
     throw new Error('Usage: node evaluate.ts new SCENARIO [SEED] [ATTEMPTS 1-10000] [PREVIEWS 0-ATTEMPTS]')
@@ -58,9 +59,11 @@ ${catalog.scenarios.map(c => c.id.padEnd(14) + (c.frontier ? '[Frontier] ' : '')
   idSchema.parse(id)
   const report = db.report(id)
   const parent = report.initial?.parent
+  const original = db.get(id,0)
   const replay = typeof parent === 'string'
     ? { ...db.get(parent, Number(report.initial!.parent_revision)), id, revision: 0 }
-    : start(id, report.mission.id, report.vehicle, report.assists, report.seed, !!report.frontier)
+    : start(id, report.mission.id, original.flight.design, report.assists, report.seed, !!report.frontier,
+      original.universe?.others.map(s=>s.flight.design))
   // JSON normalization treats -0 like 0, exactly as persistence does between commands.
   let state = JSON.parse(JSON.stringify(replay)) as typeof replay
   for (const row of db.db.prepare('SELECT revision,actions,state FROM flights WHERE id=? AND revision<=? ORDER BY revision').iterate(id, report.revision)) {

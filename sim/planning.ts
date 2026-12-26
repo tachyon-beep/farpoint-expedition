@@ -4,12 +4,15 @@ import { ejectionPlan, leadTime } from './ejection.ts'
 import { createFlight, engines, stage, telemetry } from './flight.ts'
 import { burn } from './guidance.ts'
 import { G0, norm } from './math.ts'
-import type { Run } from './missions.ts'
+import { start, type Run } from './missions.ts'
+import { properties } from './rig.ts'
 import { bodies, elements, transfer } from './orbit.ts'
 import type { Action, Design, Flight } from './types.ts'
 
-export function analyze(design: Design) {
-  const f = createFlight(design)
+export function analyze(design: Design, payloads?: Design[]) {
+  const run = design.build || payloads?.length ? start('lab','program',design,true,0,true,payloads) : undefined
+  const f = run?.flight ?? createFlight(design)
+  const assembly = f.rig && { ...properties(f), parts:structuredClone(f.rig.parts), attached:f.rig.attached }
   const total = telemetry(f)
   const stages = design.stages.map(s => {
     const t = telemetry(f)
@@ -18,7 +21,7 @@ export function analyze(design: Design) {
     return { engine: e.name, wetStack: t.mass, fuel: t.fuel, vacuumDeltaV: t.stageDeltaV,
       fullBurnSeconds: t.fuel * e.isp * G0 / (e.thrust * s.engines), seaLevelTwr: t.twr }
   })
-  return { mass: total.mass, vacuumDeltaV: total.deltaV, launchTwr: total.twr, cost: vehicleCost(design), stages }
+  return { mass: total.mass, vacuumDeltaV: total.deltaV, launchTwr: total.twr, cost: run?.frontier?.cost ?? vehicleCost(design), stages, assembly }
 }
 
 export function altitudePlan(f: Flight, altitude: number) {

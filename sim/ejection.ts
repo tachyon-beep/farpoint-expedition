@@ -24,8 +24,13 @@ export function ejectionPlan(run: Run, target: Body, periapsis: number) {
   const home = target === parent
   if (!parent || (!home && (target.parent !== parent.id || target === origin))) throw new Error('Select a child, parent or sibling body')
   const parking = elements(f, origin)
-  if (parking.eccentricity > .005 || parking.inclination > .1 || parking.periapsis < origin.atmosphere
-      || origin.inclination || (!home && target.inclination)) throw new Error('Ejection solver requires coplanar equatorial bodies and a circular prograde parking orbit')
+  // A sibling encounter is a point target solved in the common plane. A
+  // parent return targets a *radius*; solve its actual 3-D periapsis below.
+  // Project either parking direction onto the equator for the initial guess.
+  const sense = parking.inclination > 90 ? -1 : 1
+  const tilt = home ? Math.min(parking.inclination,180-parking.inclination) : parking.inclination
+  if (parking.eccentricity > .005 || tilt > (home ? 5 : .1) || parking.periapsis < origin.atmosphere
+      || origin.inclination || (!home && target.inclination)) throw new Error('Ejection requires coplanar bodies and circular parking: within 5° of the equator for return, 0.1° prograde for sibling transfer')
   const rp = target.radius + periapsis
   if (rp >= target.soi || (home && rp >= origin.distance - origin.soi)) throw new Error('Periapsis outside transfer range')
   const D = origin.distance, r = norm(f.r), R = origin.soi
@@ -42,8 +47,8 @@ export function ejectionPlan(run: Run, target: Body, periapsis: number) {
   const turn = Math.atan2(e + Math.cos(nu), -Math.sin(nu))
   const exitTime = elements({ r: [R, 0, 0], v: [-Math.sqrt(Math.max(0, excess**2 - (h/R)**2)), h/R, 0] }, origin).toPeriapsis!
   const rate = Math.sqrt(origin.mu / ((parking.periapsis + parking.apoapsis!) / 2 + origin.radius)**3)
-  const relative = rate - vc / D
-  const phase = origin.phase * DEG + (f.t + exitTime) * vc / D + Math.sign(excess) * Math.PI/2 - turn - Math.atan2(f.r[1], f.r[0])
+  const relative = rate - sense * vc / D
+  const phase = sense * (origin.phase * DEG + (f.t + exitTime) * vc / D + Math.sign(excess) * Math.PI/2 - Math.atan2(f.r[1], f.r[0])) - turn
   const first = ((phase % tau + tau) % tau) / relative
   const cadence = tau / relative
   let epoch = window?.wait ?? 0

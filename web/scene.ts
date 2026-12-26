@@ -1,9 +1,10 @@
 import * as T from 'three'
 import { clamp, cross, DEG, dot, sub, unit } from '../sim/math.ts'
 import type { Catalog, Vec, View } from '../sim/types.ts'
+import { thrustAxis } from '../sim/rig.ts'
 import { effects, navball } from './scene-hud.ts'
 import { lengthLabel, orbitChart } from './scene-map.ts'
-import { launchSite, orbitalStation, satellite, vehicle } from './scene-model.ts'
+import { launchSite, orbitalStation, satellite, trackedVehicle, vehicle } from './scene-model.ts'
 import { renderer } from './scene-render.ts'
 import { background } from './scene-sky.ts'
 
@@ -16,6 +17,7 @@ const styles=`
 .fp-view .fp-title { position:absolute; inset:0 0 auto; padding:21px 23px 36px; color:#fff; font:600 12px var(--sans); text-shadow:0 1px 4px #101c2b75; pointer-events:none; background:linear-gradient(#03102166, transparent); }
 .fp-title strong { display:flex; align-items:center; gap:10px; letter-spacing:.11em; }
 .fp-title strong::before { content:''; width:8px; height:8px; background:var(--mint); box-shadow:0 0 10px #65e6c483; border-radius:50%; }
+.fp-title strong span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .fp-title i { font:normal 12px var(--mono); opacity:.72; }
 .fp-title small { display:block; margin:7px 0 0 18px; font:11px var(--mono); letter-spacing:.035em; opacity:.93; }
 .fp-view .fp-controls, .fp-view .fp-focus { display:flex; align-items:center; gap:4px; position:absolute; bottom:20px; right:20px; }
@@ -29,6 +31,11 @@ const styles=`
 @container (width<720px) { .fp-view .fp-hint { display:none; } .fp-view .fp-title { padding:15px 15px 25px; font-size:11px; } .fp-view .fp-controls { right:12px; bottom:12px; } .fp-view .fp-focus { bottom:12px; left:12px; } .fp-view button { padding:0 6px; } }
 @container (width<410px) { .fp-view .fp-focus button { font-size:9px; padding:0 4px; } .fp-view .fp-controls { gap:2px; } .fp-view button.fp-zoom { width:27px; } }
 `
+
+function hullKey(ship: NonNullable<View['universe']>['ships'][number]) {
+  const h = ship.hull!
+  return `${ship.id}:${ship.remainingStages}:${h.arrays}:${h.gear}:${h.brake}:${h.chute}:${h.failed.join(',')}`
+}
 
 export function createScene(host:HTMLElement) {
   const root=document.createElement('div');root.className='fp-view'
@@ -54,6 +61,12 @@ export function createScene(host:HTMLElement) {
   const chart=orbitChart(), camera=new T.PerspectiveCamera(40,1,.06,1000000)
   const render=renderer(space), {rocket,site,station}=render
   const stationOffset=new T.Vector3(), target=new T.Vector3(), thrust=new T.Vector3()
+  const stationSize=new T.Vector3(), localDirection=new T.Vector3()
+  const inverse=new T.Quaternion()
+  const center=new T.Vector3(), rotated=new T.Vector3(), basis=new T.Matrix4()
+  const bodyToLocal=new T.Quaternion(), modelToBody=new T.Quaternion(Math.SQRT1_2,0,0,Math.SQRT1_2)
+  const source=new T.Vector3(), origin=new T.Vector3(), exhaust=new T.Vector3()
+  let nozzles:T.Vector3[]=[], span=0
   let view:View, catalog:Catalog, mode:Mode='flight', dirty=false
   let yaw=.29, tilt=0, zoom=1, frameStation=false, minTilt=0, maxTilt=0
   let lastAssembly='', lastTarget='', height=0, padHeight=0, padLongitude:number|undefined
@@ -63,10 +76,16 @@ export function createScene(host:HTMLElement) {
     const w=width,h=heightPx
     const active=f.stages.length, parachute=f.chute==='open'
     const arrays=view.frontier?.power.arrays==='tracking'
-    const key=`${view.id}:${active}:${parachute}:${arrays}:${f.env?.gear}:${f.env?.brake}:${f.env?.released}`
+    const program=view.universe
+    let key=`${view.id}:${active}:${parachute}:${arrays}:${f.env?.gear}:${f.env?.brake}:${f.env?.released}`
+    if (program) {
+      key+=`:${program.active.id}`
+      for (const ship of program.ships) if (ship.linked && ship.hull) key+=`:${hullKey(ship)}`
+      for (const part of f.rig!.parts) if (part.failed) key+=`:${part.id}`
+    }
     if (key!==lastAssembly) {
-      const craft=vehicle(f,catalog,arrays)
-      height=craft.height
+      const craft=vehicle(f,catalog,arrays,program)
+      height=craft.height;span=craft.width;center.copy(craft.center);nozzles=craft.nozzles
       rocket.geometry.dispose();rocket.geometry=craft.geometry
       lastAssembly=key
     }
@@ -74,8 +93,15 @@ export function createScene(host:HTMLElement) {
     const local=(v:Vec):Vec=>[dot(v,east),dot(v,up),dot(v,south)]
     thrust.set(...local(f.axis)).normalize()
     rocket.visible=f.status!=='destroyed'
-    rocket.quaternion.setFromUnitVectors(vertical,thrust)
-    rocket.position.set(0,height/2,0).addScaledVector(thrust,-height/2)
+    if (f.rig) {
+      // Basis rows are local axes in the inertial frame. Apply the full body
+      // attitude between that change of frame and the mesh's +Y to +Z turn.
+      basis.set(...east,0,...up,0,...south,0,0,0,0,1)
+      bodyToLocal.setFromRotationMatrix(basis)
+      rocket.quaternion.set(...f.rig.q).premultiply(bodyToLocal).multiply(modelToBody)
+    } else rocket.quaternion.setFromUnitVectors(vertical,thrust)
+    rotated.copy(center).applyQuaternion(rocket.quaternion)
+    rocket.position.set(0,height/2,0).sub(rotated)
     // In local east/up/south coordinates the deck falls away on ascent and
     // recedes west as the launch site rotates under the moving spacecraft.
     if (f.status==='pad') padLongitude=t.lon
@@ -89,30 +115,46 @@ export function createScene(host:HTMLElement) {
       }
       site.position.set(west,-alt,north)
     }
-    const partner=view.station
+    const ship=program?.ships.find(s=>s.id===program.target)
+    const partner=ship?.linked ? null : view.station
     station.visible=!!partner && (partner.distance<1600 || frameStation)
     if (partner) {
-      const kind=view.frontier?.fleet.probes.find(p=>p.id===partner.name)?.kind ?? 'station'
+      const kind=ship ? `${view.id}:${hullKey(ship)}` : view.frontier?.fleet.probes.find(p=>p.id===partner.name)?.kind ?? 'station'
       if (kind!==lastTarget) {
         station.geometry.dispose()
-        station.geometry=kind==='station'?orbitalStation():satellite(kind)
+        station.geometry=ship ? trackedVehicle(ship) : kind==='station'?orbitalStation():satellite(kind)
+        station.quaternion.identity()
+        if (ship) station.geometry.boundingBox!.getSize(stationSize)
         lastTarget=kind
       }
       stationOffset.set(...local(sub(partner.r,f.r)))
+      if (ship) {
+        station.quaternion.set(...ship.hull!.q).premultiply(bodyToLocal).multiply(modelToBody)
+        // The flight model co-locates locked reference points. Resolve the
+        // last few metres at the visible hulls, even at spring separation.
+        if (partner.distance<1e-5) stationOffset.copy(thrust)
+        stationOffset.normalize()
+        localDirection.copy(stationOffset).applyQuaternion(inverse.copy(rocket.quaternion).invert())
+        const own=height*Math.abs(localDirection.y)+span*Math.hypot(localDirection.x,localDirection.z)
+        localDirection.copy(stationOffset).applyQuaternion(inverse.copy(station.quaternion).invert())
+        const other=stationSize.x*Math.abs(localDirection.x)+stationSize.y*Math.abs(localDirection.y)+stationSize.z*Math.abs(localDirection.z)
+        stationOffset.multiplyScalar(Math.max(partner.distance,(own+other)/2+.25))
+      }
       station.position.copy(stationOffset);station.position.y+=height/2
       if (view.docked) station.position.addScaledVector(thrust,height*.5+4)
     }
     const tracking=!!partner && (frameStation || view.docked)
-    const size=Math.max(height+(parachute?13:0),arrays?10*Math.max(h/w,1):0)
+    const size=f.rig ? Math.max(height,span) : Math.max(height+(parachute?13:0),arrays?10*Math.max(h/w,1):0)
     target.set(0,height/2,0)
-    if (parachute) target.addScaledVector(thrust,6.35)
+    if (parachute && !f.rig) target.addScaledVector(thrust,6.35)
     let framing=Math.max(size,5.5)
     if (tracking) {
       target.lerp(station.position,.5)
-      framing=Math.max(framing,partner.distance+(lastTarget==='station'?27:6))
+      framing=Math.max(framing,stationOffset.length()+(ship ? Math.max(size,stationSize.length()) : lastTarget==='station'?27:6))
     }
     const dip=Math.acos(body.radius/(body.radius+alt))
-    const baseElevation=dip-.049-Math.min(.082,dip*.21)
+    const rover=program && f.status==='landed' && f.rig?.parts.some(p=>p.kind==='wheels')
+    const baseElevation=rover ? .19 : dip-.049-Math.min(.082,dip*.21)
     const distance=framing*2.025/zoom*Math.max(1,h/w*(tracking?1.25:.83))
     const floor=Math.asin(clamp((.7-target.y-alt)/distance,-1,1))
     minTilt=Math.max(-1.52,floor)-baseElevation;maxTilt=1.52-baseElevation
@@ -127,10 +169,22 @@ export function createScene(host:HTMLElement) {
       hud.fillStyle='#07183866'
       hud.fillRect(0,0,w,h)
     }
-    const origin=rocket.position.clone().project(camera), exhaust=rocket.position.clone().sub(thrust).project(camera)
-    const x=(1+origin.x)*w/2, y=(1-origin.y)*h/2
-    const px=h/(2*Math.tan(camera.fov*DEG/2)*Math.max(1,rocket.position.distanceTo(camera.position)))
-    if (origin.z>0 && origin.z<1) effects(hud,view,x,y,(exhaust.x-origin.x)*w/2,(origin.y-exhaust.y)*h/2,px)
+    const firing=f.rig && f.status==='flying' && f.controls.throttle>0 && f.stages[0]?.fuel>0 && f.rig.efficiency>0
+    const count=firing ? nozzles.length : 1
+    if (firing && f.rig) thrust.set(...local(thrustAxis(f.rig,{axis:f.axis,q:f.rig.q})))
+    const focal=h/(2*Math.tan(camera.fov*DEG/2))
+    for (let i=0;i<count;i++) {
+      if (firing) source.copy(nozzles[i]).applyQuaternion(rocket.quaternion).add(rocket.position)
+      else if (f.rig) source.set(0,height/2,0).addScaledVector(thrust,-height/2)
+      else source.copy(rocket.position)
+      origin.copy(source).project(camera)
+      if (origin.z<=0 || origin.z>=1) continue
+      exhaust.copy(source).sub(thrust).project(camera)
+      const px=focal/(Math.max(1,source.distanceTo(camera.position))*(firing ? Math.sqrt(f.stages[0].engines) : 1))
+      if (!f.rig || firing || f.status==='destroyed' || f.heat>.17) {
+        effects(hud,view,(1+origin.x)*w/2,(1-origin.y)*h/2,(exhaust.x-origin.x)*w/2,(origin.y-exhaust.y)*h/2,px)
+      }
+    }
     if (partner) {
       const p=station.position.clone().project(camera)
       const x=clamp((1+p.x)*w/2,46,w-46), y=clamp((1-p.y)*h/2,96,h-86)
@@ -230,11 +284,14 @@ export function createScene(host:HTMLElement) {
   space.addEventListener('webglcontextrestored',invalidate)
   return {
     update(next:View,data:Catalog) {
-      if (view?.id!==next.id) {
+      if (view?.id!==next.id || view?.universe?.active.id!==next.universe?.active.id) {
         yaw=.29;tilt=0;zoom=1;frameStation=false;padLongitude=undefined;chart.select('local')
       }
       if (next.flight.status==='pad') padLongitude=next.telemetry.lon
-      if (!next.station) frameStation=false
+      // A docked Program ship remains selected for transfers. Its next
+      // release must not drag the camera back out to the old assembly.
+      if (!next.station || next.station.name!==view?.station?.name || next.docked ||
+          next.flight.status!==view.flight.status || next.universe?.ships.some(s=>s.id===next.universe?.target && s.linked)) frameStation=false
       view=next;catalog=data;invalidate()
     },
     setMode(next:Mode) {mode=next;root.style.cursor='grab';invalidate()},

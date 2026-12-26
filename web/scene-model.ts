@@ -1,5 +1,8 @@
 import * as T from 'three'
 import type { Catalog, Flight, StageSpec, Vec } from '../sim/types.ts'
+import { createFlight } from '../sim/flight.ts'
+import type { Rig } from '../sim/rig.ts'
+import type { ProgramView, Track } from '../sim/program.ts'
 import { add, sub, scale, unit, cross } from '../sim/math.ts'
 
 const tau = 2 * Math.PI
@@ -10,12 +13,13 @@ const up: Vec = [0, 1, 0]
 
 // Bake the many small struts, ribs, decals and panels into one indexed mesh per assembly.
 class Parts {
+  offset: Vec = [0,0,0]
   positions: number[] = []
   normals: number[] = []
   colors: number[] = []
   indices: number[] = []
   vertex(p: Vec, n: Vec, c: number) {
-    this.positions.push(...p)
+    this.positions.push(p[0]+this.offset[0], p[1]+this.offset[1], p[2]+this.offset[2])
     this.normals.push(...n)
     this.colors.push(c >> 16, (c >> 8) & 255, c & 255)
   }
@@ -201,7 +205,217 @@ export function satellite(kind: string) {
   return p.finish()
 }
 
-export function vehicle(f: Flight, catalog: Catalog, arrays = false) {
+type Component = Rig['parts'][number]
+
+// Body coordinates are right-handed with the nose on +Z. Models use +Y up.
+const modelPoint = ([x,y,z]: Vec): Vec => [x,z,-y]
+
+function motor(p: Parts, r: number, h: number, failed: boolean) {
+  p.hull(-h/2,h*.73,r,failed ? 0x53241b : dark,r*.36,0,0,24)
+  p.hull(-h*.48,h*.06,r*1.01,seam,r*.97,0,0,24)
+  p.hull(-h*.505,h*.005,r*.88,0x070c16,r*.88,0,0,24)
+  p.hull(h*.14,h*.12,r*.54,copper,r*.54,0,0,20)
+  p.hull(h*.26,h*.24,r*.5,steel,r*.71,0,0,20)
+  for (let j=0;j<6;j++) p.pipe(polar(r*.51,h*.15,j*tau/6),polar(r*.72,h*.47,j*tau/6),.035,seam)
+}
+
+function fuelTank(p: Parts, r: number, h: number, stage: number, failed: boolean) {
+  const accent = failed ? 0xa53221 : [orange,0x277db0,gold,0x30ad96][stage%4]
+  const y = -h/2
+  p.hull(y,h,r,failed ? steel : ivory,r,0,0,28)
+  p.hull(y,.055*h,r+.017,black)
+  p.hull(y+.055*h,.049*h,r+.023,accent)
+  p.hull(.43*h,h*.07,r+.016,dark)
+  for (let j=0;j<8;j++) p.patch(.27*h,.17*h,r,tau*j/8,.37,black)
+  for (let j=0;j<4;j++) {
+    const a=tau*j/4+.39
+    p.patch(-.27*h,.23*h,r,a,.5,accent)
+    for (let i=0;i<2;i++) p.patch((-.22+i*.064)*h,.031*h,r+.014,a,.3,ivory)
+    p.box(...polar(r+.016,0,a-.42),.09,h*.86,.09,seam,a-.42)
+    for (const k of [-1,1]) p.box(...polar(r+.04,k*h*.24,a-.42),.14,.06,.1,steel,a-.42)
+  }
+}
+
+function bogies(p: Parts) {
+  p.box(0,.28,0,3.5,.27,2.42,steel)
+  for (const sign of [-1,1]) {
+    const x = sign*2.12
+    p.box(sign*1.64,.32,0,.32,.24,3.74,orange)
+    for (const z of [-1.64,0,1.64]) {
+      p.pipe([sign*1.2,.35,z],[x,0,z],.105,seam)
+      p.pipe([x-.24,0,z],[x+.24,0,z],.58,black,18)
+      for (const side of [-1,1]) {
+        const axle=x+side*.24
+        for (let j=0;j<18;j++) {
+          const a=tau*j/18,b=tau*(j+1)/18
+          const rim=(angle:number,r:number):Vec=>[axle,Math.cos(angle)*r,z+Math.sin(angle)*r]
+          p.quad(rim(a,.58),rim(b,.58),rim(b,.27),rim(a,.27),dark)
+          p.quad(rim(a,.58),rim(a,.27),rim(b,.27),rim(b,.58),dark)
+        }
+        p.box(axle,0,z,.045,.47,.47,orange)
+        p.box(axle+.034*side,0,z,.06,.22,.22,steel)
+      }
+    }
+  }
+}
+
+function equipmentPart(p: Parts, part: Component) {
+  const {radius:r,height:h,kind}=part, paintwork=part.failed ? 0x90412e : paint
+  switch (kind) {
+    case 'wheels': bogies(p); break
+    case 'port':
+      p.hull(-h/2,h,r,steel)
+      p.hull(-h*.24,h*.46,r+.042,orange)
+      p.hull(h*.5,.04,r*.77,black)
+      for (let j=0;j<6;j++) p.box(...polar(.85*r,h*.55,j*tau/6),r*.27,.08,r*.23,ivory,j*tau/6)
+      break
+    case 'cabin':
+      p.hull(-h/2,h,r,paintwork)
+      for (let j=0;j<8;j++) p.patch(-h*.1,h*.29,r,j*tau/8,.52,0x244870)
+      for (const s of [-1,1]) p.hull(s*.4*h,.08*h,r+.025,steel)
+      break
+    case 'wing':
+      for (const s of [-1,1]) {
+        const tip: Vec = [s*3.7,-h*.39,0], top: Vec = [s*.96,h*.94,0]
+        for (const d of [-.07,.07]) {
+          const a: Vec=[s*.8,-.6*h,d], b: Vec=[tip[0],-.6*h,d]
+          p.quad(a,b,tip,top,paintwork);p.quad(top,tip,b,a,paintwork)
+        }
+        p.pipe(tip,top,.082,orange)
+      }
+      break
+    case 'relay':
+      p.hull(-h/2,h*.42,.085,steel)
+      p.hull(-h*.08,h*.4,r*.25,paintwork,r*1.35)
+      p.hull(h*.32,.025,r*1.35,seam)
+      p.pipe([0,h*.32,0],[0,h*.8,0],.038,gold)
+      break
+    case 'drill':
+      p.hull(-h*.83,h*.85,.06,steel,r*.58)
+      p.hull(-h*.18,h*.68,r,gold)
+      for (let j=0;j<4;j++) p.hull(h*(-.22-j*.13),.05,r*.2,dark,r*(.84-j*.15))
+      break
+    case 'brace':
+      for (let j=0;j<4;j++) {
+        const a=tau*j/4
+        p.pipe(polar(r,-h/2,a),polar(r,h/2,a),.072,steel)
+        p.pipe(polar(r,-h/2,a),polar(r,h/2,a+tau/4),.04,paintwork)
+      }
+      break
+    case 'rcs':
+      p.box(0,0,0,r*1.35,h,r*1.35,steel)
+      for (const s of [-1,1]) {
+        p.pipe([0,0,0],[s*r*1.22,0,0],r*.4,black)
+        p.pipe([0,0,0],[0,0,s*r*1.22],r*.4,black)
+      }
+      break
+    case 'wheel':
+      p.hull(-h/2,h,r,black)
+      p.hull(-h*.19,h*.38,r+.03,copper)
+      break
+    case 'refinery':
+    case 'hopper':
+      p.hull(-h*.5,h*.24,r*.61,steel,r)
+      p.hull(-h*.26,h*.76,r,kind==='hopper'?gold:paintwork)
+      for (let n=0;n<3;n++) p.hull(h*(.15*n-.12),.04,r+.027,steel)
+      break
+    case 'battery':
+    case 'radiator':
+    case 'workshop':
+    case 'lab':
+      p.box(0,0,0,2*r,h,2*r,kind==='workshop'?orange:paintwork)
+      for (const s of [-1,1]) for (let j=0;j<5;j++) {
+        const color=kind==='lab'?0x20589e:kind==='battery'?0x284650:steel
+        p.box(0,h*(j-2)*.166,s*r,r*1.7,.099*h,.06,color)
+        p.box(s*r,h*(j-2)*.166,0,.06,.099*h,r*1.7,color)
+      }
+      break
+  }
+}
+
+type Configuration = Pick<NonNullable<Track['hull']>, 'arrays' | 'gear' | 'brake'>
+
+function rigidHull(p: Parts, f: Flight, origin: Vec, {arrays,gear,brake}: Configuration, nozzles?: T.Vector3[]) {
+  p.offset = origin
+  p.hull(-1.5,.21,1.46,f.design.shield?0x583c34:dark,1.5)
+  p.hull(-1.29,.7,1.5,paint)
+  p.hull(-1.16,.18,1.52,orange)
+  p.hull(-.59,1.91,1.5,ivory,.62)
+  p.hull(1.32,.18,.62,orange,.52)
+  for (let i=0;i<5;i++) {
+    const a=i*tau/5
+    p.patch(.08,.72,1.21,a,.85,black,.88)
+    p.patch(.16,.54,1.19,a,.72,0x275c88,.94)
+    p.patch(.55,.08,1.02,a,.7,0x93cce8,.985)
+  }
+  if (arrays) solarWings(p,-.87,2.15,4)
+  if (brake) for (let j=0;j<8;j++) p.box(...polar(1.8,-1.2,j*tau/8),.95,.14,.9,j%2?orange:steel,j*tau/8)
+  if (f.chute==='open') canopy(p,1.5)
+  const current=f.design.stages.length-f.stages.length
+  let base=-1.5
+  for (const part of f.rig!.parts) {
+    const {kind,at,radius:r,height:h}=part
+    const stage=part.stage
+    if (stage!==undefined && stage<current) continue
+    const location=modelPoint(at)
+    p.offset=add(origin,location)
+    base=Math.min(base,at[2]-h/2)
+    if (kind==='engine') {
+      motor(p,r,h,part.failed)
+      if (nozzles && !part.failed && stage===current) nozzles.push(new T.Vector3(location[0],location[1]-h/2,location[2]))
+    } else if (kind==='tank') fuelTank(p,r,h,stage!,part.failed)
+    else equipmentPart(p,part)
+    // Struts are cosmetic; the rig retains the exact commanded mount point.
+    if (Math.hypot(location[0],location[2])>r || location[1]>1.5) {
+      p.offset=origin
+      p.pipe([0,Math.min(0,location[1]),0],location,.073,steel)
+    }
+  }
+  p.offset=origin
+  if (gear && f.design.legs) for (let i=0;i<4;i++) {
+    const a=tau*i/4+.56, foot=polar(3,base-.3,a)
+    p.pipe(polar(1.15,Math.min(-.45,base+2.6),a),foot,.097,ivory)
+    p.pipe(polar(.87,base+1.15,a),foot,.06,steel)
+    p.hull(base-.36,.16,.38,black,.25,foot[0],foot[2],10)
+  }
+}
+
+function reconstruct(ship: Track) {
+  const f = createFlight(ship.design!)
+  f.stages.splice(0,f.stages.length-ship.remainingStages)
+  f.chute=ship.hull!.chute
+  for (const part of f.rig!.parts) part.failed=ship.hull!.failed.includes(part.id)
+  return f
+}
+
+// Program links store connectivity, not a relative attitude. Lay the actual
+// remaining assemblies around the active one on a radial docking frame.
+function rigidVehicle(f: Flight, config: Configuration, program?: ProgramView) {
+  const p=new Parts(), nozzles:T.Vector3[]=[]
+  rigidHull(p,f,[0,0,0],config,nozzles)
+  const linked=program?.ships.filter(s=>s.linked && s.hull) ?? []
+  for (const [i,ship] of linked.entries()) {
+    const other=reconstruct(ship)
+    const angle=tau*i/linked.length+1.22
+    const origin=polar(Math.max((config.arrays?7:2.75)+(ship.hull!.arrays?7:2.75),linked.length*1.12),0,angle)
+    p.offset=[0,0,0]
+    p.pipe([0,0,0],origin,.28,steel,10)
+    p.pipe(scale(origin,.4),scale(origin,.6),.36,orange,10)
+    rigidHull(p,other,origin,ship.hull!)
+  }
+  const geometry=p.finish()
+  geometry.computeBoundingBox()
+  const box=geometry.boundingBox!, span=box.getSize(new T.Vector3()), center=box.getCenter(new T.Vector3())
+  return {geometry,height:span.y,width:Math.max(span.x,span.z),center,nozzles}
+}
+
+export function trackedVehicle(ship: Track) {
+  const {geometry} = rigidVehicle(reconstruct(ship),ship.hull!)
+  return geometry.center()
+}
+
+export function vehicle(f: Flight, catalog: Catalog, arrays = false, program?: ProgramView) {
+  if (f.rig) return rigidVehicle(f, {arrays,gear:!!f.env?.gear,brake:!!f.env?.brake}, program)
   const p = new Parts(), capsule = 1.25
   let y = 0
   for (const [i, s] of f.stages.entries()) {
@@ -240,7 +454,7 @@ export function vehicle(f: Flight, catalog: Catalog, arrays = false) {
   p.hull(y,.59,.54,orange,.24); y += .59
   p.hull(y,.13,.24,paint,.14); y += .13
   if (f.chute === 'open') canopy(p,y)
-  return {geometry:p.finish(),height:y}
+  return {geometry:p.finish(),height:y,width:0,center:new T.Vector3(0,y/2,0),nozzles:[] as T.Vector3[]}
 }
 
 export function launchSite(h: number) {

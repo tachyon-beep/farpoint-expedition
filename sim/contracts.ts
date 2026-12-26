@@ -1,4 +1,5 @@
 import { designs, engines, tanks } from './flight.ts'
+import { equipment } from './program.ts'
 import { dot, unit } from './math.ts'
 import { bodies, elements } from './orbit.ts'
 import type { Run } from './missions.ts'
@@ -16,6 +17,10 @@ export const vehicles: Record<string, Design> = {
 // Acquisition cost in credits. Mass and price reward different vehicle designs.
 export function vehicleCost(d: Design) {
   let cost = 5000 + d.payload*5 + 950*Number(d.shield) + 650*Number(d.legs) + d.chutes*180
+  if (d.build) {
+    for (const m of d.build.modules ?? []) cost += equipment[m.kind].price
+    cost += (d.build.supplies ?? 0)*3 + (d.build.spares ?? 0)*500 + (d.build.crew?.length ?? 0)*1000
+  }
   for (const s of d.stages) {
     const engine = engines[s.engine], tank = tanks[s.tank]
     cost += s.engines * (engine.mass * 2 + engine.isp * 8 + engine.thrust * .003)

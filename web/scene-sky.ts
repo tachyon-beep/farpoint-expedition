@@ -269,12 +269,15 @@ function groundRelief() {
 
 let scratch: {ctx:Paint; image:ImageData} | undefined
 function planet(ctx:Paint,w:number,h:number,camera:PerspectiveCamera,focal:number,body:Body,view:View) {
-  const altitude=Math.max(3,view.frontier?.weather.radar ?? view.telemetry.altitude), distance=1+altitude/body.radius, tangent=distance*distance-1
+  const radar=view.frontier?.weather.radar ?? view.telemetry.altitude
+  const altitude=view.universe ? Math.max(.5,radar+camera.position.y) : Math.max(3,radar)
+  const distance=1+altitude/body.radius, tangent=distance*distance-1
   const m=camera.matrixWorld.elements, invF=1/focal
   const lat=view.telemetry.lat*DEG, lon=view.telemetry.lon*DEG
   const cp=Math.cos(lat), sp=Math.sin(lat), air=body.atmosphere/body.radius
   const detail=altitude<30000 && body.id!=='sol' && body.id!=='brume' ? groundRelief() : null
-  const groundX=lon*cp*body.radius,groundY=-lat*body.radius
+  const groundX=lon*cp*body.radius+(view.universe?camera.position.x:0)
+  const groundY=-lat*body.radius+(view.universe?camera.position.z:0)
   const contrast=clamp(1-altitude/30000,0,1)*(air ? .32 : 1)
   // Uniform pixel rays intersect the actual surface sphere, not a translated
   // horizon sprite. This keeps the limb correct even during a flyby or tilt.

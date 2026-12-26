@@ -2,15 +2,18 @@ import { createFlight, telemetry } from '../sim/flight.ts'
 import { vehicleCost } from '../sim/contracts.ts'
 import type { Catalog, Design, StageSpec } from '../sim/types.ts'
 import { button, dialog, el, escape, input, integer, list, select, text } from './ui-instruments.ts'
+import { shipyard } from './yard.ts'
 
-export function workshop(catalog: Catalog, start: (scenario: string, design: Design, assists: boolean, seed: number, frontier: boolean) => void) {
+export function workshop(catalog: Catalog, start: (scenario: string, design: Design, assists: boolean, seed: number, frontier: boolean, payloads?: Design[]) => void) {
   const form = el<HTMLFormElement>('configuration')
   const scenario = select('scenario'), preset = select('design'), custom = el<HTMLFieldSetElement>('custom'), stack = el('stack')
   const options = (values: Record<string, { name: string }>) => Object.entries(values).map(([id, value]) => `<option value="${escape(id)}">${escape(value.name)}</option>`).join('')
-  scenario.innerHTML = ['Classic', 'Frontier'].map((label,i) => `<optgroup label="${label}">${catalog.scenarios.filter(s => !!s.frontier === !!i)
+  scenario.innerHTML = ['Classic', 'Frontier', 'Program'].map((label,i) => `<optgroup label="${label}">${catalog.scenarios.filter(s => (s.program ? 2 : Number(!!s.frontier)) === i)
     .map(s => `<option value="${escape(s.id)}">${escape(s.name)} · ${escape(s.start)}</option>`).join('')}</optgroup>`).join('')
   const contract = () => catalog.scenarios.find(s => s.id === scenario.value)!
-  preset.innerHTML = options(catalog.designs)
+  const basic = options(Object.fromEntries(Object.entries(catalog.designs).filter(([,d]) => !d.build)))
+  const all = options(catalog.designs)
+  const yard = shipyard(catalog, load, summary)
   const engineOptions = options(catalog.engines), tankOptions = options(catalog.tanks)
 
   function stageEditor(spec: StageSpec) {
@@ -45,6 +48,7 @@ export function workshop(catalog: Catalog, start: (scenario: string, design: Des
       card.querySelector<HTMLButtonElement>('[data-remove]')!.disabled = cards.length === 1
     }
     if (!form.checkValidity()) {
+      if (contract().program) yard.pause()
       text('assembly', 'Complete the highlighted fields to calculate vehicle performance.')
       return
     }
@@ -53,6 +57,10 @@ export function workshop(catalog: Catalog, start: (scenario: string, design: Des
       const e = catalog.engines[s.engine]
       cards[i].querySelector('small')!.textContent = `${integer(e.thrust*s.engines/1000)} kN vacuum · ${e.isp} s Isp · ${integer(catalog.tanks[s.tank].capacity*s.tanks)} kg fuel`
     })
+    if (contract().program) {
+      yard.summarize(draft, contract())
+      return
+    }
     const t = telemetry(createFlight(draft))
     const cost = vehicleCost(draft), budget = contract().budget
     el('assembly').innerHTML = list([['Full mass', `${integer(t.mass)} kg`], ['Haven pad TWR', t.twr.toFixed(2)], ['Full vacuum Δv', `${integer(t.deltaV)} m/s`],
@@ -69,18 +77,23 @@ export function workshop(catalog: Catalog, start: (scenario: string, design: Des
   }
   function chooseScenario() {
     const selected = contract()
+    preset.innerHTML = selected.program ? all : basic
     input('frontier').checked = input('frontier').disabled = !!selected.frontier
     text('scenario-info', selected.brief)
     preset.value = selected.design
-    usePreset()
+    yard.configure(selected)
+    if (!selected.program) usePreset()
   }
   scenario.onchange = chooseScenario
-  preset.onchange = usePreset
+  preset.onchange = () => contract().program ? yard.usePreset(preset.value) : usePreset()
   button('customize').onclick = () => {
+    if (contract().program) return yard.usePreset(preset.value)
     if (!custom.disabled) return usePreset()
+    load(catalog.designs[preset.value])
+  }
+  function load(base: Design) {
     custom.disabled = custom.hidden = false
-    text('customize', 'Reset')
-    const base = catalog.designs[preset.value]
+    text('customize', contract().program ? 'Reset vehicle' : 'Reset')
     for (const name of ['name', 'payload', 'chutes', 'shield', 'legs'] as const) {
       const control = form.elements.namedItem(name) as HTMLInputElement
       if (control.type === 'checkbox') control.checked = Boolean(base[name])
@@ -100,15 +113,21 @@ export function workshop(catalog: Catalog, start: (scenario: string, design: Des
     const target = (e.target as Element).closest('button')
     if (!target) return
     const section = target.closest('.part')!
+    const index = Array.prototype.indexOf.call(stack.children, section)
+    if (contract().program) yard.remapStage(index, target.hasAttribute('data-remove') ? null : index + Number(target.dataset.move))
     if (target.hasAttribute('data-remove')) section.remove()
     else if (target.dataset.move === '1') section.nextElementSibling!.after(section)
     else section.previousElementSibling!.before(section)
     summary()
   }
-  form.oninput = summary
+  form.oninput = e => {
+    if (e.target !== scenario && e.target !== preset && e.target !== select('yard-slot') && e.target !== select('yard-part')) summary()
+  }
   form.onsubmit = e => {
     e.preventDefault()
-    start(scenario.value, design(), input('assists').checked, input('seed').valueAsNumber, input('frontier').checked)
+    summary()
+    const request = contract().program ? yard.request() : { design: design(), payloads: undefined }
+    if (request) start(scenario.value, request.design, input('assists').checked, input('seed').valueAsNumber, input('frontier').checked, request.payloads)
   }
   return (id: string) => {
     form.reset()
