@@ -112,11 +112,10 @@ function operand(s:string,m:Machine,frame:Frame,dt:number):number {
   if (!reading || reading.value===null) throw new Fault(`${key} unavailable`)
   if (prefix==='@') return m.last-reading.measuredAt
   if (prefix==='~') return reading.uncertainty
-  if (key==='radar'||key==='vertical'||key==='altitude'||key==='surfaceSpeed') m.feedbackAt=m.last
   return reading.value
 }
 
-type Dispatch = (action:Instruction)=>void
+type Dispatch = (action:Instruction, measuredAt?:number)=>void
 const rejection = (error:unknown) => error instanceof Error ? error.message.slice(0,160) : 'command rejected'
 
 // A rejected command is never retried. Cut first even on a recoverable fault;
@@ -151,7 +150,11 @@ export function cycle(m:Machine,t:number,frame:Frame,act:Dispatch):void {
   m.last = t
   m.cycles++
   const stack:number[] = []
+  // Each postfix expression has one result. Carry the newest flight sample
+  // used to compute it, including via registers assigned in this cycle only.
+  let measuredAt:number|undefined, samples:(number|undefined)[]|undefined
   function evaluate(tokens:(string|number)[]):number {
+    measuredAt=undefined
     let n = 0
     for (const token of tokens) {
       let x:number
@@ -161,7 +164,12 @@ export function cycle(m:Machine,t:number,frame:Frame,act:Dispatch):void {
         if (fn) {
           n -= fn.length
           x = fn(stack[n],stack[n+1],stack[n+2])
-        } else x = operand(token,m,frame,dt)
+        } else {
+          x = operand(token,m,frame,dt)
+          const stamp = token==='radar'||token==='vertical'||token==='altitude'||token==='surfaceSpeed'
+            ? frame[token].measuredAt : samples && token[0]==='$' ? samples[Number(token.slice(1))] : undefined
+          if (stamp!==undefined && (measuredAt===undefined || stamp>measuredAt)) measuredAt=stamp
+        }
         if (!Number.isFinite(x)) throw new Fault(`Nonfinite result at ${token}`)
       }
       stack[n++] = x
@@ -182,11 +190,14 @@ export function cycle(m:Machine,t:number,frame:Frame,act:Dispatch):void {
         case 'act': case 'drive': {
           if (m.executed>=limits.commands) return stop(m,act,'Command limit')
           const a = s.op==='act' ? s.action : control(s.channel,evaluate(s.value))
-          try { act(a) } catch (error) { throw new Fault(`${a.op}: ${rejection(error)}`) }
+          try { act(a,s.op==='drive' ? measuredAt : undefined) } catch (error) { throw new Fault(`${a.op}: ${rejection(error)}`) }
           m.executed++
           break
         }
-        case 'set': m.registers[s.register] = evaluate(s.value); break
+        case 'set':
+          m.registers[s.register] = evaluate(s.value)
+          if (samples || measuredAt!==undefined) (samples??=[])[s.register]=measuredAt
+          break
         case 'jump': next = s.to; break
         case 'branch': if (evaluate(s.when)) next = s.to; break
         case 'wait':

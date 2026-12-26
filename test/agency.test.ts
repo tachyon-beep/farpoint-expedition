@@ -34,6 +34,32 @@ for(const [family,seeds] of Object.entries({silent:[0,1,2,3],unknown:[0,1],stran
   })
 }
 
+test('landing scores distinct feedback epochs, not unrelated reads or intermediate throttle commands',()=>{
+  const a=makeOperation('feedback',{family:'landing',seed:1})
+  submit(a,'pilot','solo',{revision:0,key:'flight',op:'send',ship:'v1',at:90,program:{period:.1,timeout:10,steps:[
+    {op:'act',action:{op:'settle'}},
+    {op:'set',register:0,value:['radar',10000,'/']},
+    {op:'act',action:{op:'control',throttle:.4}},
+    {op:'act',action:{op:'control',throttle:.5}},
+    {op:'wait',seconds:1},
+    {op:'drive',channel:'throttle',value:['$0']},
+    {op:'wait',seconds:1},
+    {op:'drive',channel:'throttle',value:['radar',9000,'/']},
+    {op:'drive',channel:'throttle',value:[.55]},
+    {op:'wait',seconds:1},
+    {op:'set',register:0,value:['radar',10000,'/']},
+    {op:'drive',channel:'throttle',value:['$0']},
+    {op:'drive',channel:'throttle',value:['$0',.1,'+']},
+    {op:'wait',seconds:1},
+    {op:'drive',channel:'throttle',value:['radar',11000,'/']},
+  ]}})
+  for(const [i,expected] of [0,0,0,1,2].entries()) {
+    submit(a,'pilot','solo',{revision:a.revision,key:`tick${i}`,op:'wait',seconds:i===0?90.5:1})
+    assert.equal(a.metrics.closedLoop??0,expected,`cycle ${i}`)
+    assert.ok(a.run.flight.controls.throttle>0)
+  }
+})
+
 test('a failed scrubber is a physical deadline, not a scripted crew loss',()=>{
   for(const intervene of [false,true]) {
     const a=makeOperation('rescue',{family:'stranded',seed:3})

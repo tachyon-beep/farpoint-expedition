@@ -205,10 +205,18 @@ export function guidance(a:Agency,s:Stored) {
     stop(s);acknowledge(a,o,'rejected','Volatile program lost on reset',m.executed);delete c.program;return
   }
   if(nextCycle(m)>a.now+eps) return
-  cycle(m,a.now,visible(o.role,snapshot(a,s,path(a,s).down)),cmd=>{
+  const initial=s.flight.controls.throttle
+  let sample:number|undefined
+  cycle(m,a.now,visible(o.role,snapshot(a,s,path(a,s).down)),(cmd,measuredAt)=>{
     act(a,s,o,cmd,true); a.metrics.autonomousActions++
-    if(cmd.op==='control' && cmd.throttle && m.feedbackAt===a.now) a.metrics.closedLoop=(a.metrics.closedLoop??0)+1
+    if(cmd.op==='control' && cmd.throttle!==undefined) sample=measuredAt
   })
+  // Only the final applied setting can affect the next integration interval.
+  const throttle=s.flight.controls.throttle
+  if(throttle>0 && throttle!==initial && sample!==undefined && sample>(m.feedbackAt??-Infinity)) {
+    m.feedbackAt=sample
+    a.metrics.closedLoop=(a.metrics.closedLoop??0)+1
+  }
   if(m.status!=='running') {
     acknowledge(a,o,m.status==='complete'?'succeeded':'rejected',m.reason??m.recovered??'Program complete',m.executed)
     delete c.program
